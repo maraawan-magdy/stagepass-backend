@@ -26,17 +26,13 @@ const verifyToken = (req, res, next) => {
 
 }
 
-const verifyAdmin = (req, res, next) =>{
-    verifyToken(req, res, ()=>{
-        if (req.user.role != 'admin'){
-            return res.status(403).json({
-                message: "Access denied: admin only"
-            });
-        }
-    });
 
+const verifyAdmin = (req, res, next) => {
+    if (req.user.role !== 'admin') {
+        return res.status(403).json({ message: "Access denied: admin only" });}
     next();
-}
+};
+
 
 module.exports = {
     verifyToken,
