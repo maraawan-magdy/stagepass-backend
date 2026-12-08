@@ -8,11 +8,11 @@ const {
   getEmployeesAndManagers
 } = require('../controllers/userController');
 
-const { verifyAdmin } = require('../middlewares/authMiddlewares');
+const { verifyToken, verifyAdmin } = require('../middlewares/authMiddlewares');
 
 const userRouter = express.Router();
 
-userRouter.use(verifyAdmin);
+userRouter.use(verifyToken, verifyAdmin);
 
 // All users
 userRouter.post('/', createUser)        // Add new user
