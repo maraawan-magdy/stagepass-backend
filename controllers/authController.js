@@ -12,17 +12,21 @@ const signToken = require('../utils/signToken')
 
 dotenv.config();
 
+// One place for the cookie settings, used by register, login and logout
+const cookieOptions = {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    maxAge: 60 * 60 * 1000
+};
+
 const registerUser = async (req, res) => {
     const { username, email, password } = req.body;
 
-    // 1. Clean input
     const cleanUsername = sanitizeInput(username);
     const cleanEmail = sanitizeInput(email);
-
-    // Do NOT trim or lowercase passwords
     const cleanPassword = password;
 
-    // 2. Check required fields
     const requiredError = validateRequired(
         {
             username: cleanUsername,
@@ -38,7 +42,6 @@ const registerUser = async (req, res) => {
         });
     }
 
-    // 3. Validate email
     const emailError = validateEmail(cleanEmail);
 
     if (emailError) {
@@ -47,7 +50,6 @@ const registerUser = async (req, res) => {
         });
     }
 
-    // 4. Validate password
     const passwordError = validatePassword(cleanPassword);
 
     if (passwordError) {
@@ -56,15 +58,10 @@ const registerUser = async (req, res) => {
         });
     }
 
-    // 5. Hash password using bcrypt
     try {
         const hashedPassword = await bcrypt.hash(cleanPassword, 12);
 
-        // 6. Parameterized query
-        const query = `
-            INSERT INTO USERS (USERNAME, EMAIL, PASSWORD, ROLE)
-            VALUES (?, ?, ?, ?)
-        `;
+        const query = 'INSERT INTO USERS (USERNAME, EMAIL, PASSWORD, ROLE) VALUES (?, ?, ?, ?)';
 
         const [result] = await db.query(query, [
             cleanUsername,
@@ -73,20 +70,12 @@ const registerUser = async (req, res) => {
             'user'
         ]);
 
-        // create token
         const token = signToken(result.insertId, 'user');
 
-        // set token in cookie
-        res.cookie('jwt', token, {
-            httpOnly: true,
-            secure: false, // Set to true in production
-            sameSite: 'lax', // Adjust based on your needs
-            maxAge: 60 * 60 * 1000 // 1 hour
-        });
+        res.cookie('jwt', token, cookieOptions);
 
         return res.status(201).json({
-            message: 'User registered successfully',
-            token: token
+            message: 'User registered successfully'
         });
 
     } catch (error) {
@@ -113,10 +102,7 @@ const loginUser = async (req, res) => {
         });
     }
 
-    // Parameterized query prevents SQL injection
-    const query = `
-        SELECT * FROM USERS WHERE EMAIL = ?
-    `;
+    const query = 'SELECT * FROM USERS WHERE EMAIL = ?';
 
     try {
         const [users] = await db.query(query, [
@@ -131,7 +117,6 @@ const loginUser = async (req, res) => {
 
         const user = users[0];
 
-        // Compare entered password with stored hash
         const isMatch = await bcrypt.compare(
             password,
             user.PASSWORD
@@ -143,16 +128,9 @@ const loginUser = async (req, res) => {
             });
         }
 
-        // create token
         const token = signToken(user.ID, user.ROLE);
 
-        // Set token in cookie
-        res.cookie('jwt', token, {
-            httpOnly: true,
-            secure: false, // Set to true in production
-            sameSite: 'lax', 
-            maxAge: 60 * 60 * 1000 // 1 hour
-        });
+        res.cookie('jwt', token, cookieOptions);
 
         return res.status(200).json({
             message: 'User logged in successfully',
@@ -172,11 +150,7 @@ const loginUser = async (req, res) => {
 };
 
 const logoutUser = (req, res) => {
-    res.clearCookie('jwt', {
-        httpOnly: true,
-        secure: false, // Set to true in production
-        sameSite: 'lax'
-    });
+    res.clearCookie('jwt', cookieOptions);
 
     return res.status(200).json({
         message: 'User logged out successfully'
