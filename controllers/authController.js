@@ -1,164 +1,179 @@
-const jwt = require('jsonwebtoken');
+
 const bcrypt = require('bcrypt');
-const { db } = require('../db');
-const dotenv = require('dotenv');
+const { pool } = require('../db');
+const signToken = require('../utils/signToken');
 const {
-    sanitizeInput,
-    validateRequired,
-    validateEmail,
-    validatePassword
+  sanitizeInput,
+  validateRequired,
+  validateEmail,
+  validatePassword
 } = require('../utils/validation');
-const signToken = require('../utils/signToken')
 
-dotenv.config();
+const SALT_ROUNDS = 12;
 
-// One place for the cookie settings, used by register, login and logout
-const cookieOptions = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production', // TODO(step 5): always true once HTTPS works
-    sameSite: 'strict',
-    maxAge: 60 * 60 * 1000
+const cookieOptions = () => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'strict',
+  maxAge: Number(process.env.JWT_EXPIRES_IN) * 1000
+});
+
+const logAuthEvent = async (userId, email, type, req) => {
+  try {
+    await pool.query(
+      'INSERT INTO auth_logs (user_id, email_attempted, event_type, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)',
+      [userId, email, type, req.ip, req.get('user-agent') || null]
+    );
+  } catch (error) {
+    // logging must never break authentication
+  }
 };
 
 const registerUser = async (req, res) => {
-    const { username, email, password } = req.body;
+  const fullName = sanitizeInput(req.body.full_name || '');
+  const email = sanitizeInput(req.body.email || '');
+  const password = req.body.password || '';
 
-    const cleanUsername = sanitizeInput(username);
-    const cleanEmail = sanitizeInput(email);
-    const cleanPassword = password;
+  const requiredError = validateRequired(
+    { full_name: fullName, email, password },
+    ['full_name', 'email', 'password']
+  );
 
-    const requiredError = validateRequired(
-        {
-            username: cleanUsername,
-            email: cleanEmail,
-            password: cleanPassword
-        },
-        ['username', 'email', 'password']
+  if (requiredError) {
+    return res.status(400).json({ message: requiredError });
+  }
+
+  const emailError = validateEmail(email);
+  if (emailError) {
+    return res.status(400).json({ message: emailError });
+  }
+
+  const passwordError = validatePassword(password);
+  if (passwordError) {
+    return res.status(400).json({ message: passwordError });
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+
+    const [result] = await pool.query(
+      'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      [fullName, email, passwordHash, 'ATTENDEE']
     );
 
-    if (requiredError) {
-        return res.status(400).json({
-            message: requiredError
-        });
+    const token = signToken(result.insertId);
+    res.cookie('jwt', token, cookieOptions());
+
+    await logAuthEvent(result.insertId, email, 'SIGNUP', req);
+
+    return res.status(201).json({ message: 'User registered successfully' });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Email already exists' });
     }
 
-    const emailError = validateEmail(cleanEmail);
-
-    if (emailError) {
-        return res.status(400).json({
-            message: emailError
-        });
-    }
-
-    const passwordError = validatePassword(cleanPassword);
-
-    if (passwordError) {
-        return res.status(400).json({
-            message: passwordError
-        });
-    }
-
-    try {
-        const hashedPassword = await bcrypt.hash(cleanPassword, 12);
-
-        const query = 'INSERT INTO USERS (USERNAME, EMAIL, PASSWORD, ROLE) VALUES (?, ?, ?, ?)';
-
-        const [result] = await db.query(query, [
-            cleanUsername,
-            cleanEmail,
-            hashedPassword,
-            'user'
-        ]);
-
-        const token = signToken(result.insertId, 'user');
-
-        res.cookie('jwt', token, cookieOptions);
-
-        return res.status(201).json({
-            message: 'User registered successfully'
-        });
-
-    } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY') {
-            return res.status(409).json({
-                message: 'Email already exists'
-            });
-        }
-
-        return res.status(500).json({
-            message: 'Registration error'
-        });
-    }
+    console.error(error.message);
+    return res.status(500).json({ message: 'Registration error' });
+  }
 };
 
 const loginUser = async (req, res) => {
-    const { email, password } = req.body;
+  const email = sanitizeInput(req.body.email || '');
+  const password = req.body.password || '';
 
-    const cleanEmail = sanitizeInput(email);
+  if (!email || !password) {
+    return res.status(400).json({ message: 'Please provide both email and password.' });
+  }
 
-    if (!cleanEmail || !password) {
-        return res.status(400).json({
-            message: 'Please provide both email and password.'
-        });
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, full_name, email, password_hash, role FROM users WHERE email = ?',
+      [email]
+    );
+
+    if (rows.length === 0) {
+      await logAuthEvent(null, email, 'LOGIN_FAILURE', req);
+      return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
-    const query = 'SELECT * FROM USERS WHERE EMAIL = ?';
+    const user = rows[0];
+    const isMatch = await bcrypt.compare(password, user.password_hash);
 
-    try {
-        const [users] = await db.query(query, [
-            cleanEmail
-        ]);
-
-        if (users.length === 0) {
-            return res.status(401).json({
-                message: 'Invalid email or password.'
-            });
-        }
-
-        const user = users[0];
-
-        const isMatch = await bcrypt.compare(
-            password,
-            user.PASSWORD
-        );
-
-        if (!isMatch) {
-            return res.status(401).json({
-                message: 'Invalid email or password.'
-            });
-        }
-
-        const token = signToken(user.ID, user.ROLE);
-
-        res.cookie('jwt', token, cookieOptions);
-
-        return res.status(200).json({
-            message: 'User logged in successfully',
-            user: {
-                id: user.ID,
-                username: user.USERNAME,
-                email: user.EMAIL,
-                role: user.ROLE
-            }
-        });
-
-    } catch (error) {
-        return res.status(500).json({
-            message: 'Login error'
-        });
+    if (!isMatch) {
+      await logAuthEvent(user.id, email, 'LOGIN_FAILURE', req);
+      return res.status(401).json({ message: 'Invalid email or password.' });
     }
-};
 
-const logoutUser = (req, res) => {
-    res.clearCookie('jwt', cookieOptions);
+    const token = signToken(user.id);
+    res.cookie('jwt', token, cookieOptions());
+
+    await logAuthEvent(user.id, email, 'LOGIN_SUCCESS', req);
 
     return res.status(200).json({
-        message: 'User logged out successfully'
+      message: 'User logged in successfully',
+      user: {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role
+      }
     });
-}
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: 'Login error' });
+  }
+};
+const logoutUser = async (req, res) => {
+  const options = cookieOptions();
+  delete options.maxAge;
+
+  res.clearCookie('jwt', options);
+
+  return res.status(200).json({ message: 'User logged out successfully' });
+};
+const changePassword = async (req, res) => {
+  const currentPassword = req.body.current_password || '';
+  const newPassword = req.body.new_password || '';
+
+  const passwordError = validatePassword(newPassword);
+  if (passwordError) {
+    return res.status(400).json({ message: passwordError });
+  }
+
+  try {
+    const [rows] = await pool.query(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [req.user.id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, rows[0].password_hash);
+    if (!isMatch) {
+      return res.status(401).json({ message: 'Current password is incorrect' });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
+
+    await pool.query(
+      'UPDATE users SET password_hash = ? WHERE id = ?',
+      [passwordHash, req.user.id]
+    );
+
+    await logAuthEvent(req.user.id, req.user.email, 'PASSWORD_CHANGE', req);
+
+    return res.status(200).json({ message: 'Password updated' });
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: 'Password change error' });
+  }
+};
 
 module.exports = {
-    registerUser,
-    loginUser,
-    logoutUser
+  registerUser,
+  loginUser,
+  logoutUser,
+  changePassword
 };
