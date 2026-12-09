@@ -2,7 +2,7 @@ const { db } = require('../db');
 const bcrypt = require('bcrypt');
 const {
     validatePassword
-} = require('../utils/validators');
+} = require('../utils/validation');
 
 // Retrieve all users
 const retrieveAllUsers = async (req, res) => {

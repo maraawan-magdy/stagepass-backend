@@ -7,7 +7,7 @@ const {
     validateRequired,
     validateEmail,
     validatePassword
-} = require('../utils/validators');
+} = require('../utils/validation');
 const signToken = require('../utils/signToken')
 
 dotenv.config();
@@ -15,7 +15,7 @@ dotenv.config();
 // One place for the cookie settings, used by register, login and logout
 const cookieOptions = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: process.env.NODE_ENV === 'production', // TODO(step 5): always true once HTTPS works
     sameSite: 'strict',
     maxAge: 60 * 60 * 1000
 };
