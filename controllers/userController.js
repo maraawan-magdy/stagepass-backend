@@ -1,214 +1,206 @@
-const { db } = require('../db');
 const bcrypt = require('bcrypt');
+const { pool } = require('../db');
 const {
-    validatePassword
+  sanitizeInput,
+  validateRequired,
+  validateEmail,
+  validatePassword
 } = require('../utils/validation');
 
-// Retrieve all users
+const SALT_ROUNDS = 12;
+const PUBLIC_FIELDS = 'id, full_name, email, role';
+const ROLES = ['ADMIN', 'ATTENDEE'];
+
 const retrieveAllUsers = async (req, res) => {
-    try {
-        const query = "SELECT * FROM USERS";
-        const [users] = await db.query(query);
-    
-        return res.status(200).json({
-            status: "success",
-            results: users.length,
-            data: users
-        });
-    } catch (error) {
-        return res.status(500).json({
-            message: "Database error",
-        });
+  try {
+    const [rows] = await pool.query('SELECT ' + PUBLIC_FIELDS + ' FROM users ORDER BY id');
+    return res.status(200).json(rows);
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
+};
+
+const retrieveUserById = async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ message: 'Invalid user id' });
+  }
+
+  try {
+    const [rows] = await pool.query('SELECT ' + PUBLIC_FIELDS + ' FROM users WHERE id = ?', [id]);
+
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'User not found' });
     }
+
+    return res.status(200).json(rows[0]);
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
 };
 
 const createUser = async (req, res) => {
-    const { username, email, password, role } = req.body;
+  const fullName = sanitizeInput(req.body.full_name || '');
+  const email = sanitizeInput(req.body.email || '');
+  const password = req.body.password || '';
+  const role = String(req.body.role || 'ATTENDEE').toUpperCase();
 
-    if (!username || !email || !password || !role) {
-        return res.status(400).json({
-            message: "Please provide all required fields"
-        });
+  const requiredError = validateRequired(
+    { full_name: fullName, email, password },
+    ['full_name', 'email', 'password']
+  );
+
+  if (requiredError) {
+    return res.status(400).json({ message: requiredError });
+  }
+
+  const emailError = validateEmail(email);
+  if (emailError) {
+    return res.status(400).json({ message: emailError });
+  }
+
+  const passwordError = validatePassword(password);
+  if (passwordError) {
+    return res.status(400).json({ message: passwordError });
+  }
+
+  if (!ROLES.includes(role)) {
+    return res.status(400).json({ message: 'Role must be ADMIN or ATTENDEE' });
+  }
+
+  try {
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+
+    const [result] = await pool.query(
+      'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      [fullName, email, passwordHash, role]
+    );
+
+    return res.status(201).json({
+      message: 'User created',
+      user: { id: result.insertId, full_name: fullName, email, role }
+    });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Email already exists' });
     }
 
-    const query = `INSERT INTO USERS (USERNAME, EMAIL, PASSWORD, ROLE)
-    VALUES(?, ?, ?, ?)
-    `;
-    
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
+};
+
+const updateUserById = async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ message: 'Invalid user id' });
+  }
+
+  const fields = [];
+  const values = [];
+
+  if (req.body.full_name !== undefined) {
+    const fullName = sanitizeInput(String(req.body.full_name));
+    if (!fullName) {
+      return res.status(400).json({ message: 'full_name cannot be empty' });
+    }
+    fields.push('full_name = ?');
+    values.push(fullName);
+  }
+
+  if (req.body.email !== undefined) {
+    const email = sanitizeInput(String(req.body.email));
+    const emailError = validateEmail(email);
+    if (emailError) {
+      return res.status(400).json({ message: emailError });
+    }
+    fields.push('email = ?');
+    values.push(email);
+  }
+
+  if (req.body.role !== undefined) {
+    const role = String(req.body.role).toUpperCase();
+    if (!ROLES.includes(role)) {
+      return res.status(400).json({ message: 'Role must be ADMIN or ATTENDEE' });
+    }
+    fields.push('role = ?');
+    values.push(role);
+  }
+
+  if (req.body.password !== undefined) {
+    const password = String(req.body.password);
     const passwordError = validatePassword(password);
     if (passwordError) {
-        return res.status(400).json({
-            message: passwordError
-        });
+      return res.status(400).json({ message: passwordError });
+    }
+    fields.push('password_hash = ?');
+    values.push(await bcrypt.hash(password, SALT_ROUNDS));
+  }
+
+  if (fields.length === 0) {
+    return res.status(400).json({ message: 'Nothing to update' });
+  }
+
+  try {
+    values.push(id);
+
+    const [result] = await pool.query(
+      'UPDATE users SET ' + fields.join(', ') + ' WHERE id = ?',
+      values
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'User not found' });
     }
 
-    try {
-        const hashedPassword = await bcrypt.hash(password, 12);
-
-        const [result] = await db.query(query, [username, email, hashedPassword, role]);
-
-        const createdUserQuery = `SELECT * FROM USERS WHERE ID = ?`;
-
-        const [newUser] = await db.query(createdUserQuery, [result.insertId]);
-
-        return res.status(201).json({
-            message: "User created successfully",
-            data: newUser[0]
-        });
-    } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY') {
-            return res.status(409).json({
-                message: 'Email already exists'
-            });
-        }
-
-        return res.status(500).json({
-            message: "Database error"
-        });
+    return res.status(200).json({ message: 'User updated' });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Email already exists' });
     }
-};  
 
-// Retrieve a specific user by ID
-const retrieveUserById = async (req, res) => {
-    const id = req.params.id;
-    const query = `SELECT * FROM USERS WHERE ID = ?`;
-    console.log(query)
-
-    try {
-        const [users] = await db.query(query, [id]);
-        console.log(users);
-
-        if (users.length === 0) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
-
-        return res.status(200).json({
-            status: "success",
-            data: users
-        });
-
-    } catch (error) {
-        return res.status(500).json({
-            message: "Database error",
-        });
-    }
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
 };
 
-// Update a specific user by ID partial update
-const updateUserById = async (req, res) => {
-    const id = Number(req.params.id);
-    const { username, email, password, role } = req.body;
-
-    if (!username && !email && !password && !role) {
-        return res.status(400).json({
-            message: "Please provide at least one field to update."
-        });
-    }
-
-    const selectQuery = `SELECT * FROM USERS WHERE ID = ${id}`;
-    const [users] = await db.query(selectQuery);
-
-    if (users.length === 0) {
-        return res.status(404).json({
-            message: "User not found"
-        });
-    }
-
-    const updatedUsername = username || users[0].USERNAME;
-    const updatedEmail = email || users[0].EMAIL;
-    const updatedPassword = password || users[0].PASSWORD;
-    const updatedRole = role || users[0].ROLE;
-
-    const query = `
-        UPDATE USERS
-        SET USERNAME = '${updatedUsername}',
-            EMAIL = '${updatedEmail}',
-            PASSWORD = '${updatedPassword}',
-            ROLE = '${updatedRole}'
-        WHERE ID = ${id}
-    `;
-
-    try {
-        const [result] = await db.query(query);
-
-        if (result.affectedRows === 0) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
-
-        const updatedUserQuery = `SELECT * FROM USERS WHERE ID = ${id}`;
-        const [updatedUser] = await db.query(updatedUserQuery);
-
-        return res.status(200).json({
-            message: "User updated successfully",
-            data: updatedUser
-        });
-
-    } catch (error) {
-        return res.status(500).json({
-            message: "Database error",
-        });
-    }
-};
-
-// Delete a specific user by ID
 const deleteUserById = async (req, res) => {
-    const id = Number(req.params.id);
-    const query = `DELETE FROM USERS WHERE ID = ${id}`;
+  const id = Number(req.params.id);
 
-    try {
-        const [result] = await db.query(query);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ message: 'Invalid user id' });
+  }
 
-        if (result.affectedRows === 0) {
-            return res.status(404).json({
-                message: "User not found"
-            });
-        }
+  if (id === req.user.id) {
+    return res.status(400).json({ message: 'You cannot delete your own account' });
+  }
 
-        return res.status(200).json({
-            message: "User deleted successfully"
-        });
-    } catch (error) {
-        return res.status(500).json({
-            message: "Database error",
-        });
+  try {
+    const [result] = await pool.query('DELETE FROM users WHERE id = ?', [id]);
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: 'User not found' });
     }
+
+    return res.status(200).json({ message: 'User deleted' });
+  } catch (error) {
+    if (error.code === 'ER_ROW_IS_REFERENCED_2') {
+      return res.status(409).json({ message: 'This user has bookings and cannot be deleted' });
+    }
+
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
 };
-
-const getEmployeesAndManagers = async (req, res) => {
-    try {
-        const query = `SELECT
-            e.ID,
-            e.USERNAME AS Employee,
-            m.USERNAME AS Manager
-
-            FROM USERS AS e
-
-            LEFT JOIN USERS AS m
-                ON e.MANAGER_ID = m.ID;
-        `;
-        const [users] = await db.query(query);
-
-        return res.status(200).json({
-            status: "success",
-            results: users.length,
-            data: users
-        });
-    } catch (error) {
-        return res.status(500).json({
-            message: "Database error",
-        });
-    }
-}
 
 module.exports = {
-    retrieveAllUsers,
-    createUser,
-    retrieveUserById,
-    updateUserById,
-    deleteUserById,
-    getEmployeesAndManagers
+  retrieveAllUsers,
+  createUser,
+  retrieveUserById,
+  updateUserById,
+  deleteUserById
 };
