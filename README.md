@@ -56,7 +56,6 @@ PUT /change-password, requires a valid token
 
 POST /, create a user
 GET /, list all users
-GET /managers, list employees with their managers
 GET /:id, get one user
 PUT /:id, update one user
 DELETE /:id, delete one user
