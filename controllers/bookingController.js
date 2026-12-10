@@ -135,6 +135,19 @@ const confirmBooking = async (req, res) => {
     const userId = req.user.id;
 
     const result = await withTransaction(async (connection) => {
+      const [events] = await connection.query(
+        'SELECT id, status, (event_date <= NOW()) AS started FROM events WHERE id = ?',
+        [eventId]
+      );
+
+      if (events.length === 0) {
+        throw new HttpError(404, 'Event not found');
+      }
+
+      if (events[0].status !== 'UPCOMING' || events[0].started) {
+        throw new HttpError(409, 'This event is not open for booking');
+      }
+
       const [inventory] = await connection.query(
         'SELECT seat_id, status, held_by, ' +
           '(held_until IS NOT NULL AND held_until < NOW()) AS expired ' +
