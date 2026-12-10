@@ -2,7 +2,6 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
 const signToken = require('../utils/signToken');
-const { logAuthEvent } = require('../utils/authLog');
 const {
   sanitizeInput,
   sanitizeText,
@@ -68,15 +67,12 @@ const registerUser = async (req, res) => {
     const token = signToken(result.insertId);
     res.cookie('jwt', token, cookieOptions());
 
-    await logAuthEvent(result.insertId, email, 'SIGNUP', req);
-
     return res.status(201).json({ message: 'User registered successfully' });
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({ message: 'Email already exists' });
     }
 
-    console.error(error.message);
     return res.status(500).json({ message: 'Registration error' });
   }
 };
@@ -104,14 +100,11 @@ const loginUser = async (req, res) => {
     const isMatch = await bcrypt.compare(password, hashToCheck);
 
     if (!user || !isMatch) {
-      await logAuthEvent(user ? user.id : null, email, 'LOGIN_FAILURE', req);
       return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
     const token = signToken(user.id);
     res.cookie('jwt', token, cookieOptions());
-
-    await logAuthEvent(user.id, email, 'LOGIN_SUCCESS', req);
 
     return res.status(200).json({
       message: 'User logged in successfully',
@@ -123,7 +116,6 @@ const loginUser = async (req, res) => {
       }
     });
   } catch (error) {
-    console.error(error.message);
     return res.status(500).json({ message: 'Login error' });
   }
 };
@@ -133,10 +125,9 @@ const logoutUser = async (req, res) => {
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-      await logAuthEvent(decoded.id, null, 'LOGOUT', req);
+      jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
     } catch (error) {
-      // an invalid or expired token still logs out, it is just not recorded
+      // an invalid or expired token still logs the user out
     }
   }
 
@@ -175,7 +166,6 @@ const changePassword = async (req, res) => {
     const isMatch = await bcrypt.compare(currentPassword, rows[0].password_hash);
 
     if (!isMatch) {
-      await logAuthEvent(req.user.id, rows[0].email, 'ACCESS_DENIED', req);
       return res.status(401).json({ message: 'Current password is incorrect' });
     }
 
@@ -186,11 +176,8 @@ const changePassword = async (req, res) => {
       [passwordHash, req.user.id]
     );
 
-    await logAuthEvent(req.user.id, rows[0].email, 'PASSWORD_CHANGE', req);
-
     return res.status(200).json({ message: 'Password updated' });
   } catch (error) {
-    console.error(error.message);
     return res.status(500).json({ message: 'Password change error' });
   }
 };

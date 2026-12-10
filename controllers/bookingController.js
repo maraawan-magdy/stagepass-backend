@@ -1,14 +1,15 @@
 const { pool } = require('../db');
 const withTransaction = require('../utils/withTransaction');
-const HttpError = require('../utils/httpError');
+const httpError = require('../utils/httpError');
 
 const MAX_SEATS_PER_BOOKING = 6;
+const HOLD_MINUTES = 10;
 
 const parseEventId = (value) => {
   const id = Number(value);
 
   if (!Number.isInteger(id) || id <= 0) {
-    throw new HttpError(400, 'Invalid event id');
+    throw httpError(400, 'Invalid event id');
   }
 
   return id;
@@ -16,32 +17,41 @@ const parseEventId = (value) => {
 
 const parseSeatIds = (value) => {
   if (!Array.isArray(value) || value.length === 0) {
-    throw new HttpError(400, 'seat_ids must be a non-empty array');
+    throw httpError(400, 'seat_ids must be a non-empty array');
   }
 
   const ids = value.map((item) => Number(item));
 
   if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
-    throw new HttpError(400, 'seat_ids must contain positive integers');
+    throw httpError(400, 'seat_ids must contain positive integers');
   }
 
   if (new Set(ids).size !== ids.length) {
-    throw new HttpError(400, 'seat_ids must not contain duplicates');
+    throw httpError(400, 'seat_ids must not contain duplicates');
   }
 
   if (ids.length > MAX_SEATS_PER_BOOKING) {
-    throw new HttpError(400, 'You can select at most ' + MAX_SEATS_PER_BOOKING + ' seats');
+    throw httpError(400, 'You can select at most ' + MAX_SEATS_PER_BOOKING + ' seats');
   }
 
   return ids;
 };
 
+const isHoldExpired = (row, now) => {
+  if (row.held_until === null) {
+    return false;
+  }
+
+  return new Date(row.held_until).getTime() < now;
+};
+
+const seatPrice = (row) => Math.round(Number(row.base_price) * Number(row.price_multiplier) * 100) / 100;
+
 const handleError = (res, error) => {
-  if (error instanceof HttpError) {
+  if (error.status) {
     return res.status(error.status).json({ message: error.message });
   }
 
-  console.error(error.message);
   return res.status(500).json({ message: 'Database error' });
 };
 
@@ -53,50 +63,56 @@ const holdSeats = async (req, res) => {
 
     const result = await withTransaction(async (connection) => {
       const [events] = await connection.query(
-        'SELECT id, status, (event_date <= NOW()) AS started FROM events WHERE id = ?',
+        'SELECT id, status, event_date FROM events WHERE id = ?',
         [eventId]
       );
 
       if (events.length === 0) {
-        throw new HttpError(404, 'Event not found');
+        throw httpError(404, 'Event not found');
       }
 
-      if (events[0].status !== 'UPCOMING' || events[0].started) {
-        throw new HttpError(409, 'This event is not open for booking');
+      const eventStarted = new Date(events[0].event_date).getTime() <= Date.now();
+
+      if (events[0].status !== 'UPCOMING' || eventStarted) {
+        throw httpError(409, 'This event is not open for booking');
       }
 
       const [inventory] = await connection.query(
-        'SELECT seat_id, status, held_by, ' +
-          '(held_until IS NOT NULL AND held_until < NOW()) AS expired ' +
+        'SELECT seat_id, status, held_by, held_until ' +
           'FROM event_seat_inventory ' +
           'WHERE event_id = ? AND seat_id IN (?) ' +
-          'ORDER BY seat_id FOR UPDATE',
+          'FOR UPDATE',
         [eventId, seatIds]
       );
 
       if (inventory.length !== seatIds.length) {
-        throw new HttpError(400, 'One or more seats do not belong to this event');
+        throw httpError(400, 'One or more seats do not belong to this event');
       }
 
+      const now = Date.now();
+
       for (const row of inventory) {
+        const expired = isHoldExpired(row, now);
         const isAvailable = row.status === 'AVAILABLE';
-        const isMine = row.status === 'HELD' && Number(row.held_by) === userId && !row.expired;
-        const isExpiredHold = row.status === 'HELD' && Boolean(row.expired);
+        const isMine = row.status === 'HELD' && Number(row.held_by) === userId && !expired;
+        const isExpiredHold = row.status === 'HELD' && expired;
 
         if (!isAvailable && !isMine && !isExpiredHold) {
-          throw new HttpError(409, 'One of your seats was just taken. Please choose again.');
+          throw httpError(409, 'One of your seats was just taken. Please choose again.');
         }
       }
 
+      const heldUntil = new Date(Date.now() + HOLD_MINUTES * 60 * 1000);
+
       await connection.query(
         'UPDATE event_seat_inventory ' +
-          'SET status = ?, held_by = ?, held_until = DATE_ADD(NOW(), INTERVAL 10 MINUTE) ' +
+          'SET status = ?, held_by = ?, held_until = ? ' +
           'WHERE event_id = ? AND seat_id IN (?)',
-        ['HELD', userId, eventId, seatIds]
+        ['HELD', userId, heldUntil, eventId, seatIds]
       );
 
-      const [totals] = await connection.query(
-        'SELECT ROUND(SUM(ROUND(e.base_price * t.price_multiplier, 2)), 2) AS total ' +
+      const [priced] = await connection.query(
+        'SELECT s.id AS seat_id, e.base_price, t.price_multiplier ' +
           'FROM seats s ' +
           'JOIN price_tiers t ON t.id = s.tier_id ' +
           'JOIN events e ON e.id = ? ' +
@@ -104,16 +120,34 @@ const holdSeats = async (req, res) => {
         [eventId, seatIds]
       );
 
+      let total = 0;
+      for (const row of priced) {
+        total += seatPrice(row);
+      }
+
+      const totalAmount = Math.round(total * 100) / 100;
+
       const [timing] = await connection.query(
-        'SELECT TIMESTAMPDIFF(SECOND, NOW(), MAX(held_until)) AS seconds_left ' +
-          'FROM event_seat_inventory WHERE event_id = ? AND seat_id IN (?)',
+        'SELECT seat_id, held_until FROM event_seat_inventory WHERE event_id = ? AND seat_id IN (?)',
         [eventId, seatIds]
       );
 
+      let latestHold = null;
+      for (const row of timing) {
+        if (row.held_until !== null) {
+          const value = new Date(row.held_until).getTime();
+          if (latestHold === null || value > latestHold) {
+            latestHold = value;
+          }
+        }
+      }
+
+      const secondsLeft = latestHold === null ? null : Math.round((latestHold - Date.now()) / 1000);
+
       return {
         seat_ids: seatIds,
-        total_amount: Number(totals[0].total),
-        seconds_left: timing[0].seconds_left
+        total_amount: totalAmount,
+        seconds_left: secondsLeft
       };
     });
 
@@ -136,51 +170,54 @@ const confirmBooking = async (req, res) => {
 
     const result = await withTransaction(async (connection) => {
       const [events] = await connection.query(
-        'SELECT id, status, (event_date <= NOW()) AS started FROM events WHERE id = ?',
+        'SELECT id, status, event_date FROM events WHERE id = ?',
         [eventId]
       );
 
       if (events.length === 0) {
-        throw new HttpError(404, 'Event not found');
+        throw httpError(404, 'Event not found');
       }
 
-      if (events[0].status !== 'UPCOMING' || events[0].started) {
-        throw new HttpError(409, 'This event is not open for booking');
+      const eventStarted = new Date(events[0].event_date).getTime() <= Date.now();
+
+      if (events[0].status !== 'UPCOMING' || eventStarted) {
+        throw httpError(409, 'This event is not open for booking');
       }
 
       const [inventory] = await connection.query(
-        'SELECT seat_id, status, held_by, ' +
-          '(held_until IS NOT NULL AND held_until < NOW()) AS expired ' +
+        'SELECT seat_id, status, held_by, held_until ' +
           'FROM event_seat_inventory ' +
           'WHERE event_id = ? AND seat_id IN (?) ' +
-          'ORDER BY seat_id FOR UPDATE',
+          'FOR UPDATE',
         [eventId, seatIds]
       );
 
       if (inventory.length !== seatIds.length) {
-        throw new HttpError(400, 'One or more seats do not belong to this event');
+        throw httpError(400, 'One or more seats do not belong to this event');
       }
+
+      const now = Date.now();
 
       for (const row of inventory) {
         if (row.status === 'BOOKED') {
-          throw new HttpError(409, 'Those seats are already booked');
+          throw httpError(409, 'Those seats are already booked');
         }
 
         if (row.status !== 'HELD') {
-          throw new HttpError(409, 'Those seats are not on hold. Please select them again.');
+          throw httpError(409, 'Those seats are not on hold. Please select them again.');
         }
 
         if (Number(row.held_by) !== userId) {
-          throw new HttpError(409, 'Those seats are held by someone else');
+          throw httpError(409, 'Those seats are held by someone else');
         }
 
-        if (Boolean(row.expired)) {
-          throw new HttpError(410, 'Your hold has expired. Please select the seats again.');
+        if (isHoldExpired(row, now)) {
+          throw httpError(410, 'Your hold has expired. Please select the seats again.');
         }
       }
 
       const [priced] = await connection.query(
-        'SELECT s.id AS seat_id, ROUND(e.base_price * t.price_multiplier, 2) AS price ' +
+        'SELECT s.id AS seat_id, e.base_price, t.price_multiplier ' +
           'FROM seats s ' +
           'JOIN price_tiers t ON t.id = s.tier_id ' +
           'JOIN events e ON e.id = ? ' +
@@ -188,9 +225,17 @@ const confirmBooking = async (req, res) => {
         [eventId, seatIds]
       );
 
-      const totalAmount = Math.round(
-        priced.reduce((sum, row) => sum + Number(row.price), 0) * 100
-      ) / 100;
+      const items = priced.map((row) => ({
+        seat_id: row.seat_id,
+        price: seatPrice(row)
+      }));
+
+      let total = 0;
+      for (const item of items) {
+        total += item.price;
+      }
+
+      const totalAmount = Math.round(total * 100) / 100;
 
       const [booking] = await connection.query(
         'INSERT INTO bookings (user_id, event_id, total_amount, booking_status, attendance_status) ' +
@@ -200,10 +245,10 @@ const confirmBooking = async (req, res) => {
 
       const bookingId = booking.insertId;
 
-      for (const row of priced) {
+      for (const item of items) {
         await connection.query(
           'INSERT INTO booking_items (booking_id, seat_id, price) VALUES (?, ?, ?)',
-          [bookingId, row.seat_id, row.price]
+          [bookingId, item.seat_id, item.price]
         );
       }
 
@@ -232,6 +277,22 @@ const confirmBooking = async (req, res) => {
   }
 };
 
+const sortSeatLabels = (seatRows) => {
+  const sorted = seatRows.slice();
+
+  sorted.sort((a, b) => {
+    if (a.row_label < b.row_label) {
+      return -1;
+    }
+    if (a.row_label > b.row_label) {
+      return 1;
+    }
+    return Number(a.seat_number) - Number(b.seat_number);
+  });
+
+  return sorted.map((row) => String(row.row_label) + String(row.seat_number));
+};
+
 const getMyBookings = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -239,39 +300,76 @@ const getMyBookings = async (req, res) => {
     const [rows] = await pool.query(
       'SELECT b.id AS booking_id, b.total_amount, b.booking_status, b.attendance_status, ' +
         'b.created_at, e.id AS event_id, e.title AS event_title, e.event_date, ' +
-        'v.name AS venue_name, ' +
-        "GROUP_CONCAT(CONCAT(s.row_label, s.seat_number) ORDER BY s.row_label, s.seat_number SEPARATOR ',') AS seats, " +
-        'MAX(r.id) AS review_id, (e.event_date <= NOW()) AS event_past ' +
+        'v.name AS venue_name ' +
         'FROM bookings b ' +
         'JOIN events e ON e.id = b.event_id ' +
         'JOIN venues v ON v.id = e.venue_id ' +
-        'LEFT JOIN booking_items bi ON bi.booking_id = b.id ' +
-        'LEFT JOIN seats s ON s.id = bi.seat_id ' +
-        'LEFT JOIN reviews r ON r.booking_id = b.id ' +
-        'WHERE b.user_id = ? ' +
-        'GROUP BY b.id, b.total_amount, b.booking_status, b.attendance_status, ' +
-        'b.created_at, e.id, e.title, e.event_date, v.name ' +
-        'ORDER BY b.created_at DESC',
+        'WHERE b.user_id = ?',
       [userId]
     );
 
-    const bookings = rows.map((row) => ({
-      booking_id: row.booking_id,
-      event_id: row.event_id,
-      event_title: row.event_title,
-      event_date: row.event_date,
-      venue_name: row.venue_name,
-      seats: row.seats ? row.seats.split(',') : [],
-      total_amount: Number(row.total_amount),
-      booking_status: row.booking_status,
-      attendance_status: row.attendance_status,
-      created_at: row.created_at,
-      can_review:
-        row.booking_status === 'CONFIRMED' &&
-        row.attendance_status === 'CONFIRMED' &&
-        Boolean(row.event_past) &&
-        row.review_id === null
-    }));
+    const bookingIds = rows.map((row) => row.booking_id);
+    const seatsByBooking = {};
+    const reviewByBooking = {};
+
+    if (bookingIds.length > 0) {
+      const [seatRows] = await pool.query(
+        'SELECT bi.booking_id, s.row_label, s.seat_number ' +
+          'FROM booking_items bi ' +
+          'JOIN seats s ON s.id = bi.seat_id ' +
+          'WHERE bi.booking_id IN (?)',
+        [bookingIds]
+      );
+
+      for (const row of seatRows) {
+        if (!seatsByBooking[row.booking_id]) {
+          seatsByBooking[row.booking_id] = [];
+        }
+        seatsByBooking[row.booking_id].push(row);
+      }
+
+      const [reviewRows] = await pool.query(
+        'SELECT id, booking_id FROM reviews WHERE booking_id IN (?)',
+        [bookingIds]
+      );
+
+      for (const row of reviewRows) {
+        const current = reviewByBooking[row.booking_id];
+
+        if (current === undefined || Number(row.id) > Number(current)) {
+          reviewByBooking[row.booking_id] = row.id;
+        }
+      }
+    }
+
+    const now = Date.now();
+
+    const bookings = rows.map((row) => {
+      const reviewId = reviewByBooking[row.booking_id] === undefined
+        ? null
+        : reviewByBooking[row.booking_id];
+      const eventPast = new Date(row.event_date).getTime() <= now;
+
+      return {
+        booking_id: row.booking_id,
+        event_id: row.event_id,
+        event_title: row.event_title,
+        event_date: row.event_date,
+        venue_name: row.venue_name,
+        seats: sortSeatLabels(seatsByBooking[row.booking_id] || []),
+        total_amount: Number(row.total_amount),
+        booking_status: row.booking_status,
+        attendance_status: row.attendance_status,
+        created_at: row.created_at,
+        can_review:
+          row.booking_status === 'CONFIRMED' &&
+          row.attendance_status === 'CONFIRMED' &&
+          eventPast &&
+          reviewId === null
+      };
+    });
+
+    bookings.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
     return res.status(200).json({ count: bookings.length, bookings });
   } catch (error) {
@@ -284,7 +382,7 @@ const cancelBooking = async (req, res) => {
     const bookingId = Number(req.params.bookingId);
 
     if (!Number.isInteger(bookingId) || bookingId <= 0) {
-      throw new HttpError(400, 'Invalid booking id');
+      throw httpError(400, 'Invalid booking id');
     }
 
     const userId = req.user.id;
@@ -298,22 +396,19 @@ const cancelBooking = async (req, res) => {
       );
 
       if (bookings.length === 0) {
-        throw new HttpError(404, 'Booking not found');
+        throw httpError(404, 'Booking not found');
       }
 
       const booking = bookings[0];
 
       if (booking.booking_status === 'CANCELLED') {
-        throw new HttpError(409, 'This booking is already cancelled');
+        throw httpError(409, 'This booking is already cancelled');
       }
 
-      const [started] = await connection.query(
-        'SELECT (event_date <= NOW()) AS started FROM events WHERE id = ?',
-        [booking.event_id]
-      );
+      const eventStarted = new Date(booking.event_date).getTime() <= Date.now();
 
-      if (started[0].started) {
-        throw new HttpError(409, 'This event has already started, you cannot cancel');
+      if (eventStarted) {
+        throw httpError(409, 'This event has already started, you cannot cancel');
       }
 
       await connection.query(
@@ -346,13 +441,13 @@ const confirmAttendance = async (req, res) => {
     const bookingId = Number(req.params.bookingId);
 
     if (!Number.isInteger(bookingId) || bookingId <= 0) {
-      throw new HttpError(400, 'Invalid booking id');
+      throw httpError(400, 'Invalid booking id');
     }
 
     const status = String(req.body.attendance_status || '').toUpperCase();
 
     if (status !== 'CONFIRMED' && status !== 'ABSENT') {
-      throw new HttpError(400, 'attendance_status must be CONFIRMED or ABSENT');
+      throw httpError(400, 'attendance_status must be CONFIRMED or ABSENT');
     }
 
     const result = await withTransaction(async (connection) => {
@@ -362,11 +457,11 @@ const confirmAttendance = async (req, res) => {
       );
 
       if (bookings.length === 0) {
-        throw new HttpError(404, 'Booking not found');
+        throw httpError(404, 'Booking not found');
       }
 
       if (bookings[0].booking_status !== 'CONFIRMED') {
-        throw new HttpError(409, 'This booking is cancelled');
+        throw httpError(409, 'This booking is cancelled');
       }
 
       await connection.query(

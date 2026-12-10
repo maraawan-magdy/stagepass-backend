@@ -1,4 +1,5 @@
 const { pool } = require('../db');
+const withTransaction = require('../utils/withTransaction');
 const {
   sanitizeInput,
   sanitizeText,
@@ -28,7 +29,6 @@ const getMe = async (req, res) => {
 
     return res.status(200).json(user);
   } catch (error) {
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };
@@ -86,7 +86,6 @@ const updateMe = async (req, res) => {
       return res.status(409).json({ message: 'Email already exists' });
     }
 
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };
@@ -94,12 +93,15 @@ const updateMe = async (req, res) => {
 const retrieveAllUsers = async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT ' + PUBLIC_FIELDS + ' FROM users ORDER BY id'
+      'SELECT ' + PUBLIC_FIELDS + ' FROM users'
     );
 
-    return res.status(200).json(rows);
+    const users = rows.slice();
+
+    users.sort((a, b) => Number(a.id) - Number(b.id));
+
+    return res.status(200).json(users);
   } catch (error) {
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };
@@ -120,7 +122,6 @@ const retrieveUserById = async (req, res) => {
 
     return res.status(200).json(user);
   } catch (error) {
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };
@@ -206,7 +207,6 @@ const updateUserById = async (req, res) => {
       return res.status(409).json({ message: 'Email already exists' });
     }
 
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };
@@ -223,19 +223,65 @@ const deleteUserById = async (req, res) => {
   }
 
   try {
-    const [result] = await pool.query('DELETE FROM users WHERE id = ?', [id]);
+    const deleted = await withTransaction(async (connection) => {
+      const [users] = await connection.query(
+        'SELECT id FROM users WHERE id = ? FOR UPDATE',
+        [id]
+      );
 
-    if (result.affectedRows === 0) {
+      if (users.length === 0) {
+        return false;
+      }
+
+      const [bookings] = await connection.query(
+        'SELECT id FROM bookings WHERE user_id = ?',
+        [id]
+      );
+
+      const bookingIds = bookings.map((row) => row.id);
+
+      if (bookingIds.length > 0) {
+        await connection.query(
+          'DELETE FROM booking_items WHERE booking_id IN (?)',
+          [bookingIds]
+        );
+      }
+
+      await connection.query('DELETE FROM reviews WHERE user_id = ?', [id]);
+
+      await connection.query(
+        'UPDATE event_seat_inventory SET held_by = NULL WHERE held_by = ?',
+        [id]
+      );
+
+      if (bookingIds.length > 0) {
+        await connection.query(
+          'UPDATE event_seat_inventory SET status = ?, booking_id = NULL WHERE booking_id IN (?)',
+          ['AVAILABLE', bookingIds]
+        );
+
+        await connection.query('DELETE FROM bookings WHERE id IN (?)', [bookingIds]);
+      }
+
+      await connection.query('DELETE FROM users WHERE id = ?', [id]);
+
+      return true;
+    });
+
+    if (!deleted) {
       return res.status(404).json({ message: 'User not found' });
     }
 
     return res.status(200).json({ message: 'User deleted' });
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ message: error.message });
+    }
+
     if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.code === 'ER_ROW_IS_REFERENCED') {
       return res.status(409).json({ message: 'This user has bookings and cannot be deleted' });
     }
 
-    console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
 };

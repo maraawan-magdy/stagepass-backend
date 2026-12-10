@@ -24,9 +24,9 @@ function checkConfig() {
 }
 
 async function insertTestRecords() {
-  const [rows] = await pool.query('SELECT COUNT(*) AS total FROM users');
-  if (rows[0].total > 0) {
-    console.log('Test records already exist, skipping.');
+  const [userRows] = await pool.query('SELECT id FROM users');
+
+  if (userRows.length > 0) {
     return;
   }
 
@@ -88,11 +88,14 @@ async function insertTestRecords() {
     const basePrice = Number(pastEventRows[0].base_price);
 
     const [seatRows] = await conn.query(
-      'SELECT s.id AS seat_id, t.price_multiplier FROM seats s JOIN price_tiers t ON t.id = s.tier_id WHERE s.venue_id = ? AND s.row_label = ? ORDER BY s.seat_number LIMIT 2',
+      'SELECT s.id AS seat_id, s.seat_number, t.price_multiplier FROM seats s JOIN price_tiers t ON t.id = s.tier_id WHERE s.venue_id = ? AND s.row_label = ?',
       [venueId, 'A']
     );
 
-    const items = seatRows.map((row) => ({
+    const orderedSeats = seatRows.slice();
+    orderedSeats.sort((a, b) => Number(a.seat_number) - Number(b.seat_number));
+
+    const items = orderedSeats.slice(0, 2).map((row) => ({
       seatId: row.seat_id,
       price: Math.round(basePrice * Number(row.price_multiplier) * 100) / 100
     }));
@@ -112,8 +115,6 @@ async function insertTestRecords() {
       'UPDATE event_seat_inventory SET status = ?, booking_id = ? WHERE event_id = ? AND seat_id IN (?)',
       ['BOOKED', bookingId, pastEventId, seatIds]
     );
-
-    console.log('Test records inserted.');
   });
 }
 
@@ -122,12 +123,9 @@ async function start() {
   await initializeTables();
   await insertTestRecords();
 
-  app.listen(PORT, HOST, () => {
-    console.log('Server is running at http://' + HOST + ':' + PORT);
-  });
+  app.listen(PORT, HOST);
 }
 
-start().catch((error) => {
-  console.error('Startup failed:', error.message);
+start().catch(() => {
   process.exit(1);
 });

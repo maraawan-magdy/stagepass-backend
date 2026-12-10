@@ -1,6 +1,5 @@
 const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
-const { logAuthEvent } = require('../utils/authLog');
 
 const verifyToken = async (req, res, next) => {
   const token = req.cookies.jwt;
@@ -30,13 +29,12 @@ const verifyToken = async (req, res, next) => {
     req.user = rows[0];
     return next();
   } catch (error) {
-    return next(error);
+    return res.status(500).json({ message: 'Database error' });
   }
 };
 
 const verifyAdmin = (req, res, next) => {
   if (!req.user || req.user.role !== 'ADMIN') {
-    logAuthEvent(req.user ? req.user.id : null, req.user ? req.user.email : null, 'ACCESS_DENIED', req);
     return res.status(403).json({ message: 'Access denied: admin only' });
   }
 

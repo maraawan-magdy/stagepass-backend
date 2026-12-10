@@ -36,7 +36,7 @@ const createTableStatements = [
     tier_name ENUM('VIP', 'STANDARD', 'BALCONY') NOT NULL,
     price_multiplier DECIMAL(4,2) NOT NULL,
     UNIQUE KEY uk_venue_tier (venue_id, tier_name),
-    CONSTRAINT fk_tier_venue FOREIGN KEY (venue_id) REFERENCES venues(id) ON DELETE CASCADE
+    CONSTRAINT fk_tier_venue FOREIGN KEY (venue_id) REFERENCES venues(id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
   `CREATE TABLE IF NOT EXISTS seats (
@@ -46,7 +46,7 @@ const createTableStatements = [
     row_label VARCHAR(5) NOT NULL,
     seat_number INT NOT NULL,
     UNIQUE KEY uk_venue_seat (venue_id, row_label, seat_number),
-    CONSTRAINT fk_seat_venue FOREIGN KEY (venue_id) REFERENCES venues(id) ON DELETE CASCADE,
+    CONSTRAINT fk_seat_venue FOREIGN KEY (venue_id) REFERENCES venues(id),
     CONSTRAINT fk_seat_tier FOREIGN KEY (tier_id) REFERENCES price_tiers(id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
@@ -83,12 +83,13 @@ const createTableStatements = [
     held_until DATETIME NULL,
     booking_id INT NULL,
     UNIQUE KEY uk_event_seat (event_id, seat_id),
-    CONSTRAINT fk_inv_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE,
+    CONSTRAINT fk_inv_event FOREIGN KEY (event_id) REFERENCES events(id),
     CONSTRAINT fk_inv_seat FOREIGN KEY (seat_id) REFERENCES seats(id),
-    CONSTRAINT fk_inv_held_by FOREIGN KEY (held_by) REFERENCES users(id) ON DELETE SET NULL,
-    CONSTRAINT fk_inv_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE SET NULL
+    CONSTRAINT fk_inv_held_by FOREIGN KEY (held_by) REFERENCES users(id),
+    CONSTRAINT fk_inv_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-   `CREATE TABLE IF NOT EXISTS reviews (
+
+  `CREATE TABLE IF NOT EXISTS reviews (
     id INT AUTO_INCREMENT PRIMARY KEY,
     event_id INT NOT NULL,
     user_id INT NOT NULL,
@@ -98,7 +99,7 @@ const createTableStatements = [
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uk_one_review_per_attendee (event_id, user_id),
     CONSTRAINT chk_review_rating CHECK (rating BETWEEN 1 AND 5),
-    CONSTRAINT fk_review_event FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE,
+    CONSTRAINT fk_review_event FOREIGN KEY (event_id) REFERENCES events(id),
     CONSTRAINT fk_review_user FOREIGN KEY (user_id) REFERENCES users(id),
     CONSTRAINT fk_review_booking FOREIGN KEY (booking_id) REFERENCES bookings(id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -108,20 +109,8 @@ const createTableStatements = [
     booking_id INT NOT NULL,
     seat_id INT NOT NULL,
     price DECIMAL(8,2) NOT NULL,
-    CONSTRAINT fk_item_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+    CONSTRAINT fk_item_booking FOREIGN KEY (booking_id) REFERENCES bookings(id),
     CONSTRAINT fk_item_seat FOREIGN KEY (seat_id) REFERENCES seats(id)
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-
-  `CREATE TABLE IF NOT EXISTS auth_logs (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    user_id INT NULL,
-    email_attempted VARCHAR(150) NULL,
-    event_type ENUM('SIGNUP','LOGIN_SUCCESS','LOGIN_FAILURE','LOGOUT','ACCESS_DENIED','PASSWORD_CHANGE') NOT NULL,
-    ip_address VARCHAR(45) NULL,
-    user_agent VARCHAR(255) NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    KEY idx_auth_logs_created (created_at),
-    CONSTRAINT fk_authlog_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 ];
 

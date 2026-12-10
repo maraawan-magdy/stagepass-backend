@@ -1,6 +1,6 @@
 const { pool } = require('../db');
 const withTransaction = require('../utils/withTransaction');
-const HttpError = require('../utils/httpError');
+const httpError = require('../utils/httpError');
 const { createVenueWithLayout } = require('../utils/venueLayout');
 
 const TIER_MULTIPLIERS = {
@@ -14,7 +14,7 @@ const MAX_BASE_PRICE = 100000;
 const EVENT_STATUSES = ['UPCOMING', 'COMPLETED', 'CANCELLED'];
 
 const handleError = (res, error) => {
-  if (error instanceof HttpError) {
+  if (error.status) {
     return res.status(error.status).json({ message: error.message });
   }
 
@@ -22,15 +22,30 @@ const handleError = (res, error) => {
     return res.status(409).json({ message: 'This record is still used by other data' });
   }
 
-  console.error(error.message);
   return res.status(500).json({ message: 'Database error' });
+};
+
+const sortSeatLabels = (seatRows) => {
+  const sorted = seatRows.slice();
+
+  sorted.sort((a, b) => {
+    if (a.row_label < b.row_label) {
+      return -1;
+    }
+    if (a.row_label > b.row_label) {
+      return 1;
+    }
+    return Number(a.seat_number) - Number(b.seat_number);
+  });
+
+  return sorted.map((row) => String(row.row_label) + String(row.seat_number));
 };
 
 const parseId = (value, field) => {
   const id = Number(value);
 
   if (!Number.isInteger(id) || id <= 0) {
-    throw new HttpError(400, 'Invalid ' + field);
+    throw httpError(400, 'Invalid ' + field);
   }
 
   return id;
@@ -38,13 +53,13 @@ const parseId = (value, field) => {
 
 const parseText = (value, field, maxLength) => {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new HttpError(400, field + ' is required');
+    throw httpError(400, field + ' is required');
   }
 
   const text = value.trim();
 
   if (text.length > maxLength) {
-    throw new HttpError(400, field + ' must be ' + maxLength + ' characters or fewer');
+    throw httpError(400, field + ' must be ' + maxLength + ' characters or fewer');
   }
 
   return text;
@@ -54,7 +69,7 @@ const parseBasePrice = (value) => {
   const price = Number(value);
 
   if (!Number.isFinite(price) || price < 0 || price > MAX_BASE_PRICE) {
-    throw new HttpError(400, 'base_price must be a number from 0 to ' + MAX_BASE_PRICE);
+    throw httpError(400, 'base_price must be a number from 0 to ' + MAX_BASE_PRICE);
   }
 
   return Math.round(price * 100) / 100;
@@ -67,17 +82,17 @@ const parseEventDate = (value) => {
   const text = String(value || '').trim();
 
   if (!DATE_PATTERN.test(text)) {
-    throw new HttpError(400, 'event_date must look like 2027-02-14 20:00 or 2027-02-14T20:00:00');
+    throw httpError(400, 'event_date must look like 2027-02-14 20:00 or 2027-02-14T20:00:00');
   }
 
   const parsed = new Date(text.replace(' ', 'T'));
 
   if (Number.isNaN(parsed.getTime())) {
-    throw new HttpError(400, 'event_date must be a valid date');
+    throw httpError(400, 'event_date must be a valid date');
   }
 
   if (parsed.getTime() <= Date.now()) {
-    throw new HttpError(400, 'event_date must be in the future');
+    throw httpError(400, 'event_date must be in the future');
   }
 
   return text.replace('T', ' ').slice(0, 19);
@@ -85,7 +100,7 @@ const parseEventDate = (value) => {
 
 const parseRows = (value) => {
   if (!Array.isArray(value) || value.length === 0) {
-    throw new HttpError(400, 'rows must be a non-empty array');
+    throw httpError(400, 'rows must be a non-empty array');
   }
 
   const seen = new Set();
@@ -93,11 +108,11 @@ const parseRows = (value) => {
     const label = String((row && row.label) || '').trim().toUpperCase();
 
     if (!LABEL_PATTERN.test(label)) {
-      throw new HttpError(400, 'Row label must be 1 to 5 capital letters, like A or AB');
+      throw httpError(400, 'Row label must be 1 to 5 capital letters, like A or AB');
     }
 
     if (seen.has(label)) {
-      throw new HttpError(400, 'Row label ' + label + ' is used twice');
+      throw httpError(400, 'Row label ' + label + ' is used twice');
     }
 
     seen.add(label);
@@ -105,13 +120,13 @@ const parseRows = (value) => {
     const tier = String((row && row.tier) || '').toUpperCase();
 
     if (!TIER_MULTIPLIERS[tier]) {
-      throw new HttpError(400, 'tier must be VIP, STANDARD or BALCONY');
+      throw httpError(400, 'tier must be VIP, STANDARD or BALCONY');
     }
 
     const seats = Number(row && row.seats);
 
     if (!Number.isInteger(seats) || seats < 1 || seats > MAX_SEATS_PER_ROW) {
-      throw new HttpError(400, 'seats per row must be a whole number from 1 to ' + MAX_SEATS_PER_ROW);
+      throw httpError(400, 'seats per row must be a whole number from 1 to ' + MAX_SEATS_PER_ROW);
     }
 
     return { label, tier, seats };
@@ -122,12 +137,29 @@ const parseRows = (value) => {
 
 const listVenues = async (req, res) => {
   try {
-    const [venues] = await pool.query(
-      'SELECT v.id, v.name, v.location, v.total_capacity, COUNT(s.id) AS seats ' +
-        'FROM venues v LEFT JOIN seats s ON s.venue_id = v.id ' +
-        'GROUP BY v.id, v.name, v.location, v.total_capacity ' +
-        'ORDER BY v.id'
+    const [rows] = await pool.query(
+      'SELECT v.id, v.name, v.location, v.total_capacity FROM venues v'
     );
+
+    const [seatRows] = await pool.query('SELECT venue_id FROM seats');
+
+    const seatCounts = {};
+    for (const row of seatRows) {
+      if (!seatCounts[row.venue_id]) {
+        seatCounts[row.venue_id] = 0;
+      }
+      seatCounts[row.venue_id] += 1;
+    }
+
+    const venues = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      location: row.location,
+      total_capacity: row.total_capacity,
+      seats: seatCounts[row.id] || 0
+    }));
+
+    venues.sort((a, b) => Number(a.id) - Number(b.id));
 
     return res.status(200).json({ count: venues.length, venues });
   } catch (error) {
@@ -169,7 +201,7 @@ const createEvent = async (req, res) => {
       const [venues] = await connection.query('SELECT id FROM venues WHERE id = ?', [venueId]);
 
       if (venues.length === 0) {
-        throw new HttpError(404, 'Venue not found');
+        throw httpError(404, 'Venue not found');
       }
 
       const [event] = await connection.query(
@@ -223,7 +255,7 @@ const updateEvent = async (req, res) => {
       const status = String(req.body.status).toUpperCase();
 
       if (!EVENT_STATUSES.includes(status)) {
-        throw new HttpError(400, 'status must be UPCOMING, COMPLETED or CANCELLED');
+        throw httpError(400, 'status must be UPCOMING, COMPLETED or CANCELLED');
       }
 
       fields.push('status = ?');
@@ -231,7 +263,7 @@ const updateEvent = async (req, res) => {
     }
 
     if (fields.length === 0) {
-      throw new HttpError(400, 'Send at least one field to update');
+      throw httpError(400, 'Send at least one field to update');
     }
 
     values.push(eventId);
@@ -242,7 +274,7 @@ const updateEvent = async (req, res) => {
     );
 
     if (result.affectedRows === 0) {
-      throw new HttpError(404, 'Event not found');
+      throw httpError(404, 'Event not found');
     }
 
     return res.status(200).json({ message: 'Event updated', event_id: eventId });
@@ -262,16 +294,16 @@ const deleteEvent = async (req, res) => {
       );
 
       if (events.length === 0) {
-        throw new HttpError(404, 'Event not found');
+        throw httpError(404, 'Event not found');
       }
 
       const [bookings] = await connection.query(
-        'SELECT COUNT(*) AS total FROM bookings WHERE event_id = ?',
+        'SELECT id FROM bookings WHERE event_id = ?',
         [eventId]
       );
 
-      if (bookings[0].total > 0) {
-        throw new HttpError(409, 'This event has bookings, cancel it instead');
+      if (bookings.length > 0) {
+        throw httpError(409, 'This event has bookings, cancel it instead');
       }
 
       await connection.query('DELETE FROM reviews WHERE event_id = ?', [eventId]);
@@ -292,34 +324,50 @@ const listEventBookings = async (req, res) => {
     const [events] = await pool.query('SELECT id, title FROM events WHERE id = ?', [eventId]);
 
     if (events.length === 0) {
-      throw new HttpError(404, 'Event not found');
+      throw httpError(404, 'Event not found');
     }
 
     const [bookings] = await pool.query(
       'SELECT b.id AS booking_id, u.full_name, u.email, b.total_amount, ' +
-        'b.booking_status, b.attendance_status, b.created_at, ' +
-        "GROUP_CONCAT(CONCAT(s.row_label, s.seat_number) ORDER BY s.row_label, s.seat_number SEPARATOR ',') AS seats " +
+        'b.booking_status, b.attendance_status, b.created_at ' +
         'FROM bookings b ' +
         'JOIN users u ON u.id = b.user_id ' +
-        'LEFT JOIN booking_items bi ON bi.booking_id = b.id ' +
-        'LEFT JOIN seats s ON s.id = bi.seat_id ' +
-        'WHERE b.event_id = ? ' +
-        'GROUP BY b.id, u.full_name, u.email, b.total_amount, b.booking_status, ' +
-        'b.attendance_status, b.created_at ' +
-        'ORDER BY b.created_at DESC',
+        'WHERE b.event_id = ?',
       [eventId]
     );
+
+    const bookingIds = bookings.map((row) => row.booking_id);
+    const seatsByBooking = {};
+
+    if (bookingIds.length > 0) {
+      const [seatRows] = await pool.query(
+        'SELECT bi.booking_id, s.row_label, s.seat_number ' +
+          'FROM booking_items bi ' +
+          'JOIN seats s ON s.id = bi.seat_id ' +
+          'WHERE bi.booking_id IN (?)',
+        [bookingIds]
+      );
+
+      for (const row of seatRows) {
+        if (!seatsByBooking[row.booking_id]) {
+          seatsByBooking[row.booking_id] = [];
+        }
+        seatsByBooking[row.booking_id].push(row);
+      }
+    }
 
     const shaped = bookings.map((row) => ({
       booking_id: row.booking_id,
       full_name: row.full_name,
       email: row.email,
-      seats: row.seats ? row.seats.split(',') : [],
+      seats: sortSeatLabels(seatsByBooking[row.booking_id] || []),
       total_amount: Number(row.total_amount),
       booking_status: row.booking_status,
       attendance_status: row.attendance_status,
       created_at: row.created_at
     }));
+
+    shaped.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
     return res.status(200).json({
       event_id: eventId,
@@ -339,29 +387,44 @@ const eventCapacity = async (req, res) => {
     const [events] = await pool.query('SELECT id, title FROM events WHERE id = ?', [eventId]);
 
     if (events.length === 0) {
-      throw new HttpError(404, 'Event not found');
+      throw httpError(404, 'Event not found');
     }
 
     const [rows] = await pool.query(
-      'SELECT COUNT(*) AS total, ' +
-        "SUM(i.status = 'AVAILABLE') AS available, " +
-        "SUM(i.status = 'HELD' AND i.held_until >= NOW()) AS active_holds, " +
-        "SUM(i.status = 'HELD' AND (i.held_until IS NULL OR i.held_until < NOW())) AS expired_holds, " +
-        "SUM(i.status = 'BOOKED') AS booked " +
-        'FROM event_seat_inventory i WHERE i.event_id = ?',
+      'SELECT seat_id, status, held_until FROM event_seat_inventory WHERE event_id = ?',
       [eventId]
     );
 
-    const row = rows[0];
+    const now = Date.now();
+    let available = 0;
+    let activeHolds = 0;
+    let expiredHolds = 0;
+    let booked = 0;
+
+    for (const row of rows) {
+      if (row.status === 'AVAILABLE') {
+        available += 1;
+      } else if (row.status === 'BOOKED') {
+        booked += 1;
+      } else if (row.status === 'HELD') {
+        const heldUntil = row.held_until === null ? null : new Date(row.held_until).getTime();
+
+        if (heldUntil !== null && heldUntil >= now) {
+          activeHolds += 1;
+        } else {
+          expiredHolds += 1;
+        }
+      }
+    }
 
     return res.status(200).json({
       event_id: eventId,
       event_title: events[0].title,
-      total: Number(row.total),
-      available: Number(row.available || 0),
-      active_holds: Number(row.active_holds || 0),
-      expired_holds: Number(row.expired_holds || 0),
-      booked: Number(row.booked || 0)
+      total: rows.length,
+      available,
+      active_holds: activeHolds,
+      expired_holds: expiredHolds,
+      booked
     });
   } catch (error) {
     return handleError(res, error);

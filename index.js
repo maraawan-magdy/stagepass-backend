@@ -27,27 +27,7 @@ app.use(cors({
   credentials: true
 }));
 
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-      "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
-  );
-  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
-  next();
-});
-
 app.use(express.json({ limit: '10kb' }));
-
-app.use((req, res, next) => {
-  if (!req.body) {
-    req.body = {};
-  }
-  next();
-});
 
 app.use(cookieParser());
 app.use(limiter);
@@ -61,23 +41,6 @@ app.use('/api/admin', adminRouter);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });
-});
-
-app.use((err, req, res, next) => {
-  if (err.type === 'entity.parse.failed') {
-    return res.status(400).json({ message: 'Invalid JSON in request body' });
-  }
-
-  if (err.type === 'entity.too.large') {
-    return res.status(413).json({ message: 'Request body is too large' });
-  }
-
-  if (err.status && err.status < 500) {
-    return res.status(err.status).json({ message: err.message });
-  }
-
-  console.error(err.message);
-  return res.status(500).json({ message: 'Internal server error' });
 });
 
 module.exports = { app };
