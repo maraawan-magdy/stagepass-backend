@@ -1,7 +1,7 @@
-
 const bcrypt = require('bcrypt');
 const { pool } = require('../db');
 const signToken = require('../utils/signToken');
+const { logAuthEvent } = require('../utils/authLog');
 const {
   sanitizeInput,
   validateRequired,
@@ -10,6 +10,7 @@ const {
 } = require('../utils/validation');
 
 const SALT_ROUNDS = 12;
+const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', SALT_ROUNDS);
 
 const cookieOptions = () => ({
   httpOnly: true,
@@ -18,21 +19,16 @@ const cookieOptions = () => ({
   maxAge: Number(process.env.JWT_EXPIRES_IN) * 1000
 });
 
-const logAuthEvent = async (userId, email, type, req) => {
-  try {
-    await pool.query(
-      'INSERT INTO auth_logs (user_id, email_attempted, event_type, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)',
-      [userId, email, type, req.ip, req.get('user-agent') || null]
-    );
-  } catch (error) {
-    // logging must never break authentication
-  }
-};
-
 const registerUser = async (req, res) => {
-  const fullName = sanitizeInput(req.body.full_name || '');
-  const email = sanitizeInput(req.body.email || '');
-  const password = req.body.password || '';
+  if (typeof req.body.full_name !== 'string' ||
+      typeof req.body.email !== 'string' ||
+      typeof req.body.password !== 'string') {
+    return res.status(400).json({ message: 'full_name, email and password must be text' });
+  }
+
+  const fullName = sanitizeInput(req.body.full_name);
+  const email = sanitizeInput(req.body.email);
+  const password = req.body.password;
 
   const requiredError = validateRequired(
     { full_name: fullName, email, password },
@@ -78,8 +74,12 @@ const registerUser = async (req, res) => {
 };
 
 const loginUser = async (req, res) => {
-  const email = sanitizeInput(req.body.email || '');
-  const password = req.body.password || '';
+  if (typeof req.body.email !== 'string' || typeof req.body.password !== 'string') {
+    return res.status(400).json({ message: 'Please provide both email and password.' });
+  }
+
+  const email = sanitizeInput(req.body.email);
+  const password = req.body.password;
 
   if (!email || !password) {
     return res.status(400).json({ message: 'Please provide both email and password.' });
@@ -91,16 +91,12 @@ const loginUser = async (req, res) => {
       [email]
     );
 
-    if (rows.length === 0) {
-      await logAuthEvent(null, email, 'LOGIN_FAILURE', req);
-      return res.status(401).json({ message: 'Invalid email or password.' });
-    }
+    const user = rows.length > 0 ? rows[0] : null;
+    const hashToCheck = user ? user.password_hash : DUMMY_HASH;
+    const isMatch = await bcrypt.compare(password, hashToCheck);
 
-    const user = rows[0];
-    const isMatch = await bcrypt.compare(password, user.password_hash);
-
-    if (!isMatch) {
-      await logAuthEvent(user.id, email, 'LOGIN_FAILURE', req);
+    if (!user || !isMatch) {
+      await logAuthEvent(user ? user.id : null, email, 'LOGIN_FAILURE', req);
       return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
@@ -123,6 +119,7 @@ const loginUser = async (req, res) => {
     return res.status(500).json({ message: 'Login error' });
   }
 };
+
 const logoutUser = async (req, res) => {
   const options = cookieOptions();
   delete options.maxAge;
@@ -131,9 +128,15 @@ const logoutUser = async (req, res) => {
 
   return res.status(200).json({ message: 'User logged out successfully' });
 };
+
 const changePassword = async (req, res) => {
-  const currentPassword = req.body.current_password || '';
-  const newPassword = req.body.new_password || '';
+  if (typeof req.body.current_password !== 'string' ||
+      typeof req.body.new_password !== 'string') {
+    return res.status(400).json({ message: 'current_password and new_password must be text' });
+  }
+
+  const currentPassword = req.body.current_password;
+  const newPassword = req.body.new_password;
 
   const passwordError = validatePassword(newPassword);
   if (passwordError) {
@@ -142,7 +145,7 @@ const changePassword = async (req, res) => {
 
   try {
     const [rows] = await pool.query(
-      'SELECT password_hash FROM users WHERE id = ?',
+      'SELECT email, password_hash FROM users WHERE id = ?',
       [req.user.id]
     );
 
@@ -151,7 +154,9 @@ const changePassword = async (req, res) => {
     }
 
     const isMatch = await bcrypt.compare(currentPassword, rows[0].password_hash);
+
     if (!isMatch) {
+      await logAuthEvent(req.user.id, rows[0].email, 'ACCESS_DENIED', req);
       return res.status(401).json({ message: 'Current password is incorrect' });
     }
 
@@ -162,7 +167,7 @@ const changePassword = async (req, res) => {
       [passwordHash, req.user.id]
     );
 
-    await logAuthEvent(req.user.id, req.user.email, 'PASSWORD_CHANGE', req);
+    await logAuthEvent(req.user.id, rows[0].email, 'PASSWORD_CHANGE', req);
 
     return res.status(200).json({ message: 'Password updated' });
   } catch (error) {

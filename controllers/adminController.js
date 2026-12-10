@@ -60,11 +60,19 @@ const parseBasePrice = (value) => {
   return Math.round(price * 100) / 100;
 };
 
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$/;
+const LABEL_PATTERN = /^[A-Z]{1,5}$/;
+
 const parseEventDate = (value) => {
   const text = String(value || '').trim();
-  const parsed = new Date(text);
 
-  if (!text || Number.isNaN(parsed.getTime())) {
+  if (!DATE_PATTERN.test(text)) {
+    throw new HttpError(400, 'event_date must look like 2027-02-14 20:00 or 2027-02-14T20:00:00');
+  }
+
+  const parsed = new Date(text.replace(' ', 'T'));
+
+  if (Number.isNaN(parsed.getTime())) {
     throw new HttpError(400, 'event_date must be a valid date');
   }
 
@@ -82,7 +90,11 @@ const parseRows = (value) => {
 
   const seen = new Set();
   const rows = value.map((row) => {
-    const label = parseText(row && row.label, 'row label', 5).toUpperCase();
+    const label = String((row && row.label) || '').trim().toUpperCase();
+
+    if (!LABEL_PATTERN.test(label)) {
+      throw new HttpError(400, 'Row label must be 1 to 5 capital letters, like A or AB');
+    }
 
     if (seen.has(label)) {
       throw new HttpError(400, 'Row label ' + label + ' is used twice');
@@ -320,11 +332,48 @@ const listEventBookings = async (req, res) => {
   }
 };
 
+const eventCapacity = async (req, res) => {
+  try {
+    const eventId = parseId(req.params.eventId, 'event id');
+
+    const [events] = await pool.query('SELECT id, title FROM events WHERE id = ?', [eventId]);
+
+    if (events.length === 0) {
+      throw new HttpError(404, 'Event not found');
+    }
+
+    const [rows] = await pool.query(
+      'SELECT COUNT(*) AS total, ' +
+        "SUM(i.status = 'AVAILABLE') AS available, " +
+        "SUM(i.status = 'HELD' AND i.held_until >= NOW()) AS active_holds, " +
+        "SUM(i.status = 'HELD' AND (i.held_until IS NULL OR i.held_until < NOW())) AS expired_holds, " +
+        "SUM(i.status = 'BOOKED') AS booked " +
+        'FROM event_seat_inventory i WHERE i.event_id = ?',
+      [eventId]
+    );
+
+    const row = rows[0];
+
+    return res.status(200).json({
+      event_id: eventId,
+      event_title: events[0].title,
+      total: Number(row.total),
+      available: Number(row.available || 0),
+      active_holds: Number(row.active_holds || 0),
+      expired_holds: Number(row.expired_holds || 0),
+      booked: Number(row.booked || 0)
+    });
+  } catch (error) {
+    return handleError(res, error);
+  }
+};
+
 module.exports = {
   listVenues,
   createVenue,
   createEvent,
   updateEvent,
   deleteEvent,
-  listEventBookings
+  listEventBookings,
+  eventCapacity
 };
