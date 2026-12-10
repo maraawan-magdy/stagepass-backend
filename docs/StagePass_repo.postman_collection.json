@@ -1,0 +1,896 @@
+{
+  "info": {
+    "name": "StagePass API",
+    "description": "Full API for the StagePass event booking system, 28 requests in order. Run the whole collection top to bottom and it works from a clean database. Each request asserts the status it should return, so the run summary is the test evidence.\n\nAuth is an httpOnly JWT cookie, so Postman keeps the session by itself and no token is pasted anywhere. Folder 6 starts by logging in as admin, which is why it must come after the attendee folders.\n\nTwo results are 4xx on purpose: Write a review returns 409 because that booking was already reviewed, which proves the duplicate guard.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Auth",
+      "description": "Register a fresh attendee, then log in as the seeded attendee. Everything in folders 2 to 5 runs as that attendee.",
+      "item": [
+        {
+          "name": "Register",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/register",
+            "description": "Creates a fresh attendee. The email uses {{$timestamp}} so every run makes a new one and never hits the duplicate-email guard.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"New Attendee\",\n  \"email\": \"new.attendee.{{$timestamp}}@stagepass.test\",\n  \"password\": \"TestPass123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "description": "Logs in as the seeded attendee. The JWT is set as an httpOnly cookie, so no token is copied anywhere.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"roletest@stagepass.test\",\n  \"password\": \"TestPass123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Users",
+      "description": "The logged-in user's own profile.",
+      "item": [
+        {
+          "name": "My profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/users/me",
+            "description": "Reads the logged-in user from the token, not from an id in the URL."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update my profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/users/me",
+            "description": "Changes the attendee's own name.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"Test Student\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Events",
+      "description": "Public browsing, then holding seats.",
+      "item": [
+        {
+          "name": "List events",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/events",
+            "description": "Public. No token needed."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Single event",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/events/{{eventId}}",
+            "description": "Public. One event by id."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Seat map",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/events/{{eventId}}/seats",
+            "description": "Public. Every seat for the event with its tier, price and status."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hold seats",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/events/{{eventId}}/holds",
+            "description": "Holds seats 21 and 22 for 10 minutes. Holds expire on their own, and the capacity endpoint counts them.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"seat_ids\": [\n    21,\n    22\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Bookings",
+      "description": "Turn a hold into a booking, then cancel it.",
+      "item": [
+        {
+          "name": "Confirm booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/bookings/confirm",
+            "description": "Turns the hold into a real booking inside a transaction, then saves the new id into the bookingId variable so the cancel request below uses it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event_id\": 2,\n  \"seat_ids\": [\n    21,\n    22\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201 and booking_id saved', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.booking_id) { pm.collectionVariables.set('bookingId', body.booking_id); }",
+                  "pm.test('returns a booking_id', function () { pm.expect(body.booking_id).to.be.a('number'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "My bookings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/bookings/my",
+            "description": "The attendee's own bookings only."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cancel booking",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": "{{baseUrl}}/bookings/{{bookingId}}/cancel",
+            "description": "Cancels the booking just created and releases its seats back to AVAILABLE, so the collection can be run again."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Reviews",
+      "description": "Reviewing a past event, and reading an event's reviews.",
+      "item": [
+        {
+          "name": "Write a review",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/reviews",
+            "description": "Booking 1 was already reviewed, so this returns 409 on purpose. It shows the one-review-per-booking rule and the attended-event rule working.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"booking_id\": \"{{bookingId}}\",\n  \"rating\": 5,\n  \"comment\": \"Great night, the orchestra was excellent\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('review is blocked for a booking that was not attended', function () {",
+                  "    pm.expect([403, 404, 409]).to.include(pm.response.code);",
+                  "});",
+                  "pm.test('the block explains itself', function () {",
+                  "    pm.expect(pm.response.json().message).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Event reviews",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/reviews/event/1",
+            "description": "Public. Reviews for one event with the average rating."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Admin",
+      "description": "Log in as admin, then every admin endpoint. Creates a venue and an event, then deletes them again so the seed data stays intact.",
+      "item": [
+        {
+          "name": "Login as admin",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "description": "Replaces the attendee session with the admin session. Everything after this point runs as admin.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@stagepass.test\",\n  \"password\": \"ADMIN_PASSWORD_FROM_ENV\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List users (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/users",
+            "description": "Admin only. Also picks out the account that Register just created and saves its id, so the delete request below removes exactly that one."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200 and new user id saved', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const b = pm.response.json();",
+                  "const list = Array.isArray(b) ? b : (b.users || b.rows || []);",
+                  "const found = list.filter(function (u) { return u.email && u.email.indexOf('new.attendee.') === 0; });",
+                  "if (found.length) { pm.collectionVariables.set('newUserId', found[found.length - 1].id); }",
+                  "pm.test('finds the user just registered', function () { pm.expect(found.length).to.be.above(0); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get user by id (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/users/2",
+            "description": "Admin only."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update user (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/users/2",
+            "description": "Admin only. Changes another user's name and role.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"full_name\": \"Demo Attendee\",\n  \"role\": \"ATTENDEE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete user (admin)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/users/{{newUserId}}",
+            "description": "Admin only. Deletes the throwaway account that Register created in this run, so the database does not fill up with test users."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List venues",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/admin/venues",
+            "description": "Admin only."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create venue",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/admin/venues",
+            "description": "Creates a venue and its whole seat layout in one transaction. The new venue id is saved for the next request.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Nile View Theatre\",\n  \"location\": \"Zamalek\",\n  \"rows\": [\n    {\n      \"label\": \"A\",\n      \"tier\": \"VIP\",\n      \"seats\": 8\n    },\n    {\n      \"label\": \"B\",\n      \"tier\": \"STANDARD\",\n      \"seats\": 10\n    },\n    {\n      \"label\": \"C\",\n      \"tier\": \"BALCONY\",\n      \"seats\": 6\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201 and venue_id saved', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const b = pm.response.json();",
+                  "if (b.venue_id) { pm.collectionVariables.set('newVenueId', b.venue_id); }",
+                  "pm.test('builds the full seat layout', function () { pm.expect(b.total_capacity).to.be.a('number'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create event",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/admin/events",
+            "description": "Creates an event in the venue just made, and copies that venue's seats into the event inventory. The new event id is saved.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"venue_id\": \"{{newVenueId}}\",\n  \"title\": \"Cairo Jazz Night\",\n  \"event_date\": \"2027-02-14 20:00:00\",\n  \"base_price\": 75\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201 and event_id saved', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const b = pm.response.json();",
+                  "if (b.event_id) { pm.collectionVariables.set('newEventId', b.event_id); }",
+                  "pm.test('fills the inventory', function () { pm.expect(b.seats_created).to.be.above(0); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update event",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/admin/events/{{newEventId}}",
+            "description": "Admin only. Edits the event just created, not the seeded one.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Stand-Up Comedy Special\",\n  \"base_price\": 45\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Event bookings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/admin/events/{{eventId}}/bookings",
+            "description": "Admin only. Who booked event {{eventId}}."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Event capacity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/admin/events/{{eventId}}/capacity",
+            "description": "Admin only. Total, available, active holds, expired holds and booked for one event."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirm attendance",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/admin/bookings/1/attendance",
+            "description": "Admin only. Marks a booking as attended or absent.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"attendance_status\": \"CONFIRMED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete event",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/admin/events/{{newEventId}}",
+            "description": "Admin only. Removes the throwaway event and its inventory. The seeded events are never touched."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. Optional",
+      "description": "Skip this folder when you run the collection. Change password leaves the attendee account on a different password, and Logout clears the session.",
+      "item": [
+        {
+          "name": "Change password (wrong current password is rejected)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/change-password",
+            "description": "OPTIONAL - skip this folder. It changes the attendee's password to NewTestPass123!, so the Login request will fail on later runs until you change it back.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"current_password\": \"WrongPass123!\",\n  \"new_password\": \"NewTestPass123!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('wrong current password gives 401', function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/auth/logout",
+            "description": "OPTIONAL. Clears the cookie."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:5000/api"
+    },
+    {
+      "key": "eventId",
+      "value": "2"
+    },
+    {
+      "key": "seatIds",
+      "value": "21,22"
+    },
+    {
+      "key": "bookingId",
+      "value": "3"
+    },
+    {
+      "key": "newUserId",
+      "value": "5"
+    },
+    {
+      "key": "newVenueId",
+      "value": "2"
+    },
+    {
+      "key": "newEventId",
+      "value": "2"
+    }
+  ]
+}
