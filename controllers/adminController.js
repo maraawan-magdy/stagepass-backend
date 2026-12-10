@@ -1,6 +1,7 @@
 const { pool } = require('../db');
 const withTransaction = require('../utils/withTransaction');
 const HttpError = require('../utils/httpError');
+const { createVenueWithLayout } = require('../utils/venueLayout');
 
 const TIER_MULTIPLIERS = {
   VIP: 1.8,
@@ -122,42 +123,6 @@ const listVenues = async (req, res) => {
   }
 };
 
-const createVenueWithLayout = async (connection, name, location, rows) => {
-  const totalCapacity = rows.reduce((sum, row) => sum + row.seats, 0);
-
-  const [venue] = await connection.query(
-    'INSERT INTO venues (name, location, total_capacity) VALUES (?, ?, ?)',
-    [name, location, totalCapacity]
-  );
-
-  const venueId = venue.insertId;
-  const tierIds = {};
-
-  for (const tierName of Object.keys(TIER_MULTIPLIERS)) {
-    const [tier] = await connection.query(
-      'INSERT INTO price_tiers (venue_id, tier_name, price_multiplier) VALUES (?, ?, ?)',
-      [venueId, tierName, TIER_MULTIPLIERS[tierName]]
-    );
-
-    tierIds[tierName] = tier.insertId;
-  }
-
-  for (const row of rows) {
-    const values = [];
-
-    for (let seatNumber = 1; seatNumber <= row.seats; seatNumber += 1) {
-      values.push([venueId, tierIds[row.tier], row.label, seatNumber]);
-    }
-
-    await connection.query(
-      'INSERT INTO seats (venue_id, tier_id, row_label, seat_number) VALUES ?',
-      [values]
-    );
-  }
-
-  return { venue_id: venueId, total_capacity: totalCapacity, rows: rows.length };
-};
-
 const createVenue = async (req, res) => {
   try {
     const name = parseText(req.body.name, 'name', 100);
@@ -165,14 +130,16 @@ const createVenue = async (req, res) => {
     const rows = parseRows(req.body.rows);
 
     const result = await withTransaction((connection) =>
-      createVenueWithLayout(connection, name, location, rows)
+      createVenueWithLayout(connection, { name, location, rows })
     );
+
+    const totalCapacity = rows.reduce((sum, row) => sum + row.seats, 0);
 
     return res.status(201).json({
       message: 'Venue created',
-      venue_id: result.venue_id,
-      total_capacity: result.total_capacity,
-      rows: result.rows
+      venue_id: result.venueId,
+      total_capacity: totalCapacity,
+      rows: rows.length
     });
   } catch (error) {
     return handleError(res, error);

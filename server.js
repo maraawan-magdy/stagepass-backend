@@ -8,7 +8,7 @@ const withTransaction = require('./utils/withTransaction');
 const { createVenueWithLayout } = require('./utils/venueLayout');
 
 const PORT = process.env.PORT || 5000;
-const HOST = process.env.HOSTNAME || 'localhost';
+const HOST = process.env.HOST || '127.0.0.1';
 const SALT_ROUNDS = 12;
 
 function checkConfig() {
@@ -96,7 +96,8 @@ async function insertTestRecords() {
       seatId: row.seat_id,
       price: Math.round(basePrice * Number(row.price_multiplier) * 100) / 100
     }));
-    const totalAmount = items.reduce((total, item) => total + item.price, 0)
+    const totalAmount = items.reduce((total, item) => total + item.price, 0);
+
     const [bookingResult] = await conn.query(
       'INSERT INTO bookings (user_id, event_id, total_amount, booking_status, attendance_status) VALUES (?, ?, ?, ?, ?)',
       [attendeeResult.insertId, pastEventId, totalAmount, 'CONFIRMED', 'PENDING']

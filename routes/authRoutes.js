@@ -13,7 +13,8 @@ const authRouter = express.Router();
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
-  message: 'Too many attempts, please try again in 15 minutes.'
+  skipSuccessfulRequests: true,
+  message: { message: 'Too many attempts, please try again in 15 minutes.' }
 });
 
 authRouter.post('/register', authLimiter, registerUser);
