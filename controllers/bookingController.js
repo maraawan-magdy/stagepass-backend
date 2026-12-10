@@ -219,7 +219,115 @@ const confirmBooking = async (req, res) => {
   }
 };
 
+const getMyBookings = async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const [rows] = await pool.query(
+      'SELECT b.id AS booking_id, b.total_amount, b.booking_status, b.attendance_status, ' +
+        'b.created_at, e.id AS event_id, e.title AS event_title, e.event_date, ' +
+        'v.name AS venue_name, ' +
+        "GROUP_CONCAT(CONCAT(s.row_label, s.seat_number) ORDER BY s.row_label, s.seat_number SEPARATOR ',') AS seats " +
+        'FROM bookings b ' +
+        'JOIN events e ON e.id = b.event_id ' +
+        'JOIN venues v ON v.id = e.venue_id ' +
+        'LEFT JOIN booking_items bi ON bi.booking_id = b.id ' +
+        'LEFT JOIN seats s ON s.id = bi.seat_id ' +
+        'WHERE b.user_id = ? ' +
+        'GROUP BY b.id, b.total_amount, b.booking_status, b.attendance_status, ' +
+        'b.created_at, e.id, e.title, e.event_date, v.name ' +
+        'ORDER BY b.created_at DESC',
+      [userId]
+    );
+
+    const bookings = rows.map((row) => ({
+      booking_id: row.booking_id,
+      event_id: row.event_id,
+      event_title: row.event_title,
+      event_date: row.event_date,
+      venue_name: row.venue_name,
+      seats: row.seats ? row.seats.split(',') : [],
+      total_amount: Number(row.total_amount),
+      booking_status: row.booking_status,
+      attendance_status: row.attendance_status,
+      created_at: row.created_at
+    }));
+
+    return res.status(200).json({ count: bookings.length, bookings });
+  } catch (error) {
+    return handleError(res, error);
+  }
+};
+
+const cancelBooking = async (req, res) => {
+  try {
+    const bookingId = Number(req.params.bookingId);
+
+    if (!Number.isInteger(bookingId) || bookingId <= 0) {
+      throw new HttpError(400, 'Invalid booking id');
+    }
+
+    const userId = req.user.id;
+
+    const result = await withTransaction(async (connection) => {
+      const [bookings] = await connection.query(
+        'SELECT b.id, b.user_id, b.event_id, b.booking_status, e.event_date ' +
+          'FROM bookings b JOIN events e ON e.id = b.event_id ' +
+          'WHERE b.id = ? FOR UPDATE',
+        [bookingId]
+      );
+
+      if (bookings.length === 0) {
+        throw new HttpError(404, 'Booking not found');
+      }
+
+      const booking = bookings[0];
+
+      if (Number(booking.user_id) !== userId) {
+        throw new HttpError(403, 'You can only cancel your own bookings');
+      }
+
+      if (booking.booking_status === 'CANCELLED') {
+        throw new HttpError(409, 'This booking is already cancelled');
+      }
+
+      const [started] = await connection.query(
+        'SELECT (event_date <= NOW()) AS started FROM events WHERE id = ?',
+        [booking.event_id]
+      );
+
+      if (started[0].started) {
+        throw new HttpError(409, 'This event has already started, you cannot cancel');
+      }
+
+      await connection.query(
+        'UPDATE bookings SET booking_status = ? WHERE id = ?',
+        ['CANCELLED', bookingId]
+      );
+
+      const [released] = await connection.query(
+        'UPDATE event_seat_inventory ' +
+          'SET status = ?, booking_id = NULL, held_by = NULL, held_until = NULL ' +
+          'WHERE booking_id = ?',
+        ['AVAILABLE', bookingId]
+      );
+
+      return { booking_id: bookingId, seats_released: released.affectedRows };
+    });
+
+    return res.status(200).json({
+      message: 'Booking cancelled',
+      booking_id: result.booking_id,
+      seats_released: result.seats_released
+    });
+  } catch (error) {
+    return handleError(res, error);
+  }
+};
+
 module.exports = {
   holdSeats,
-  confirmBooking
+  confirmBooking,
+  getMyBookings,
+  cancelBooking
 };
