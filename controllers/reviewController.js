@@ -32,21 +32,21 @@ const parseRating = (value) => {
 };
 
 const parseComment = (value) => {
-  if (value === undefined || value === null) {
-    return null;
-  }
-
   if (typeof value !== 'string') {
-    throw new HttpError(400, 'comment must be text');
+    throw new HttpError(400, 'comment is required');
   }
 
   const comment = value.trim();
+
+  if (comment.length === 0) {
+    throw new HttpError(400, 'comment is required');
+  }
 
   if (comment.length > 500) {
     throw new HttpError(400, 'comment must be 500 characters or fewer');
   }
 
-  return comment.length === 0 ? null : comment;
+  return comment;
 };
 
 const handleError = (res, error) => {
@@ -70,8 +70,9 @@ const createReview = async (req, res) => {
     const userId = req.user.id;
 
     const [bookings] = await pool.query(
-      'SELECT id, user_id, event_id, booking_status, attendance_status ' +
-        'FROM bookings WHERE id = ?',
+      'SELECT b.id, b.user_id, b.event_id, b.booking_status, b.attendance_status, ' +
+        'e.status AS event_status, (e.event_date <= NOW()) AS event_past ' +
+        'FROM bookings b JOIN events e ON e.id = b.event_id WHERE b.id = ?',
       [bookingId]
     );
 
@@ -91,6 +92,10 @@ const createReview = async (req, res) => {
 
     if (booking.attendance_status !== 'CONFIRMED') {
       throw new HttpError(403, 'You can only review an event you attended');
+    }
+
+    if (booking.event_status !== 'COMPLETED' && !booking.event_past) {
+      throw new HttpError(403, 'You can only review an event that has already happened');
     }
 
     const [existing] = await pool.query(
@@ -145,7 +150,7 @@ const getEventReviews = async (req, res) => {
     return res.status(200).json({
       event_id: eventId,
       count: summary[0].total,
-      average_rating: summary[0].average_rating,
+      average_rating: summary[0].average_rating === null ? null : Number(summary[0].average_rating),
       reviews
     });
   } catch (error) {

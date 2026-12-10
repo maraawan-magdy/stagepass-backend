@@ -96,7 +96,7 @@ const holdSeats = async (req, res) => {
       );
 
       const [totals] = await connection.query(
-        'SELECT ROUND(SUM(e.base_price * t.price_multiplier), 2) AS total ' +
+        'SELECT ROUND(SUM(ROUND(e.base_price * t.price_multiplier, 2)), 2) AS total ' +
           'FROM seats s ' +
           'JOIN price_tiers t ON t.id = s.tier_id ' +
           'JOIN events e ON e.id = ? ' +
@@ -112,7 +112,7 @@ const holdSeats = async (req, res) => {
 
       return {
         seat_ids: seatIds,
-        total_amount: totals[0].total,
+        total_amount: Number(totals[0].total),
         seconds_left: timing[0].seconds_left
       };
     });
@@ -227,12 +227,14 @@ const getMyBookings = async (req, res) => {
       'SELECT b.id AS booking_id, b.total_amount, b.booking_status, b.attendance_status, ' +
         'b.created_at, e.id AS event_id, e.title AS event_title, e.event_date, ' +
         'v.name AS venue_name, ' +
-        "GROUP_CONCAT(CONCAT(s.row_label, s.seat_number) ORDER BY s.row_label, s.seat_number SEPARATOR ',') AS seats " +
+        "GROUP_CONCAT(CONCAT(s.row_label, s.seat_number) ORDER BY s.row_label, s.seat_number SEPARATOR ',') AS seats, " +
+        'MAX(r.id) AS review_id, (e.event_date <= NOW()) AS event_past ' +
         'FROM bookings b ' +
         'JOIN events e ON e.id = b.event_id ' +
         'JOIN venues v ON v.id = e.venue_id ' +
         'LEFT JOIN booking_items bi ON bi.booking_id = b.id ' +
         'LEFT JOIN seats s ON s.id = bi.seat_id ' +
+        'LEFT JOIN reviews r ON r.booking_id = b.id ' +
         'WHERE b.user_id = ? ' +
         'GROUP BY b.id, b.total_amount, b.booking_status, b.attendance_status, ' +
         'b.created_at, e.id, e.title, e.event_date, v.name ' +
@@ -250,7 +252,12 @@ const getMyBookings = async (req, res) => {
       total_amount: Number(row.total_amount),
       booking_status: row.booking_status,
       attendance_status: row.attendance_status,
-      created_at: row.created_at
+      created_at: row.created_at,
+      can_review:
+        row.booking_status === 'CONFIRMED' &&
+        row.attendance_status === 'CONFIRMED' &&
+        Boolean(row.event_past) &&
+        row.review_id === null
     }));
 
     return res.status(200).json({ count: bookings.length, bookings });
@@ -273,8 +280,8 @@ const cancelBooking = async (req, res) => {
       const [bookings] = await connection.query(
         'SELECT b.id, b.user_id, b.event_id, b.booking_status, e.event_date ' +
           'FROM bookings b JOIN events e ON e.id = b.event_id ' +
-          'WHERE b.id = ? FOR UPDATE',
-        [bookingId]
+          'WHERE b.id = ? AND b.user_id = ? FOR UPDATE',
+        [bookingId, userId]
       );
 
       if (bookings.length === 0) {
@@ -282,10 +289,6 @@ const cancelBooking = async (req, res) => {
       }
 
       const booking = bookings[0];
-
-      if (Number(booking.user_id) !== userId) {
-        throw new HttpError(403, 'You can only cancel your own bookings');
-      }
 
       if (booking.booking_status === 'CANCELLED') {
         throw new HttpError(409, 'This booking is already cancelled');
