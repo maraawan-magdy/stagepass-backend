@@ -3,6 +3,11 @@ const sanitizeInput = (value) => {
     return value.trim().toLowerCase();
 };
 
+const sanitizeText = (value) => {
+    if (typeof value !== 'string') return '';
+    return value.trim();
+};
+
 const isValidEmail = (email) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return typeof email === 'string' && emailRegex.test(email);
@@ -25,14 +30,22 @@ const validateRequired = (fields, requiredKeys) => {
     return null;
 };
 
+const validateName = (name) => {
+    if (!name) return 'full_name is required';
+    if (name.length > 100) return 'full_name must be 100 characters or fewer';
+    return null;
+};
+
 const validateEmail = (email) => {
     if (!email) return 'Email is required';
+    if (email.length > 150) return 'Email must be 150 characters or fewer';
     if (!isValidEmail(email)) return 'Invalid email format';
     return null;
 };
 
 const validatePassword = (password) => {
     if (!password) return 'Password is required';
+    if (Buffer.byteLength(password) > 72) return 'Password must be 72 bytes or fewer';
     if (!isStrongPassword(password)) {
         return 'Password must have 8+ chars, upper, lower, number, and special char';
     }
@@ -41,9 +54,11 @@ const validatePassword = (password) => {
 
 module.exports = {
     sanitizeInput,
+    sanitizeText,
     isValidEmail,
     isStrongPassword,
     validateRequired,
+    validateName,
     validateEmail,
     validatePassword
 };

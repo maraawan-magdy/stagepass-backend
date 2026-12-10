@@ -1,10 +1,13 @@
 const bcrypt = require('bcrypt');
+const jwt = require('jsonwebtoken');
 const { pool } = require('../db');
 const signToken = require('../utils/signToken');
 const { logAuthEvent } = require('../utils/authLog');
 const {
   sanitizeInput,
+  sanitizeText,
   validateRequired,
+  validateName,
   validateEmail,
   validatePassword
 } = require('../utils/validation');
@@ -26,7 +29,7 @@ const registerUser = async (req, res) => {
     return res.status(400).json({ message: 'full_name, email and password must be text' });
   }
 
-  const fullName = sanitizeInput(req.body.full_name);
+  const fullName = sanitizeText(req.body.full_name);
   const email = sanitizeInput(req.body.email);
   const password = req.body.password;
 
@@ -37,6 +40,11 @@ const registerUser = async (req, res) => {
 
   if (requiredError) {
     return res.status(400).json({ message: requiredError });
+  }
+
+  const nameError = validateName(fullName);
+  if (nameError) {
+    return res.status(400).json({ message: nameError });
   }
 
   const emailError = validateEmail(email);
@@ -121,6 +129,17 @@ const loginUser = async (req, res) => {
 };
 
 const logoutUser = async (req, res) => {
+  const token = req.cookies && req.cookies.jwt;
+
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      await logAuthEvent(decoded.id, null, 'LOGOUT', req);
+    } catch (error) {
+      // an invalid or expired token still logs out, it is just not recorded
+    }
+  }
+
   const options = cookieOptions();
   delete options.maxAge;
 

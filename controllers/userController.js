@@ -1,6 +1,8 @@
 const { pool } = require('../db');
 const {
   sanitizeInput,
+  sanitizeText,
+  validateName,
   validateEmail
 } = require('../utils/validation');
 
@@ -36,10 +38,15 @@ const updateMe = async (req, res) => {
   const values = [];
 
   if (req.body.full_name !== undefined) {
-    const fullName = sanitizeInput(String(req.body.full_name));
+    if (typeof req.body.full_name !== 'string') {
+      return res.status(400).json({ message: 'full_name must be text' });
+    }
 
-    if (!fullName) {
-      return res.status(400).json({ message: 'full_name cannot be empty' });
+    const fullName = sanitizeText(req.body.full_name);
+    const nameError = validateName(fullName);
+
+    if (nameError) {
+      return res.status(400).json({ message: nameError });
     }
 
     fields.push('full_name = ?');
@@ -47,7 +54,11 @@ const updateMe = async (req, res) => {
   }
 
   if (req.body.email !== undefined) {
-    const email = sanitizeInput(String(req.body.email));
+    if (typeof req.body.email !== 'string') {
+      return res.status(400).json({ message: 'email must be text' });
+    }
+
+    const email = sanitizeInput(req.body.email);
     const emailError = validateEmail(email);
 
     if (emailError) {
@@ -125,10 +136,15 @@ const updateUserById = async (req, res) => {
   const values = [];
 
   if (req.body.full_name !== undefined) {
-    const fullName = sanitizeInput(String(req.body.full_name));
+    if (typeof req.body.full_name !== 'string') {
+      return res.status(400).json({ message: 'full_name must be text' });
+    }
 
-    if (!fullName) {
-      return res.status(400).json({ message: 'full_name cannot be empty' });
+    const fullName = sanitizeText(req.body.full_name);
+    const nameError = validateName(fullName);
+
+    if (nameError) {
+      return res.status(400).json({ message: nameError });
     }
 
     fields.push('full_name = ?');
@@ -136,7 +152,11 @@ const updateUserById = async (req, res) => {
   }
 
   if (req.body.email !== undefined) {
-    const email = sanitizeInput(String(req.body.email));
+    if (typeof req.body.email !== 'string') {
+      return res.status(400).json({ message: 'email must be text' });
+    }
+
+    const email = sanitizeInput(req.body.email);
     const emailError = validateEmail(email);
 
     if (emailError) {
