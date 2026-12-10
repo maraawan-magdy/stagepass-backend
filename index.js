@@ -6,6 +6,7 @@ const cors = require('cors');
 
 const userRouter = require('./routes/userRoutes');
 const authRouter = require('./routes/authRoutes');
+const eventRouter = require('./routes/eventRoutes');
 
 const app = express();
 
@@ -27,6 +28,7 @@ app.use(limiter);
 
 app.use('/api/auth', authRouter);
 app.use('/api/users', userRouter);
+app.use('/api/events', eventRouter);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });
