@@ -1,19 +1,91 @@
-const bcrypt = require('bcrypt');
 const { pool } = require('../db');
 const {
   sanitizeInput,
-  validateRequired,
-  validateEmail,
-  validatePassword
+  validateEmail
 } = require('../utils/validation');
 
-const SALT_ROUNDS = 12;
 const PUBLIC_FIELDS = 'id, full_name, email, role';
 const ROLES = ['ADMIN', 'ATTENDEE'];
 
+const findPublicUser = async (id) => {
+  const [rows] = await pool.query(
+    'SELECT ' + PUBLIC_FIELDS + ' FROM users WHERE id = ?',
+    [id]
+  );
+
+  return rows.length > 0 ? rows[0] : null;
+};
+
+const getMe = async (req, res) => {
+  try {
+    const user = await findPublicUser(req.user.id);
+
+    if (!user) {
+      return res.status(401).json({ message: 'Your account is no longer active' });
+    }
+
+    return res.status(200).json(user);
+  } catch (error) {
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
+};
+
+const updateMe = async (req, res) => {
+  const fields = [];
+  const values = [];
+
+  if (req.body.full_name !== undefined) {
+    const fullName = sanitizeInput(String(req.body.full_name));
+
+    if (!fullName) {
+      return res.status(400).json({ message: 'full_name cannot be empty' });
+    }
+
+    fields.push('full_name = ?');
+    values.push(fullName);
+  }
+
+  if (req.body.email !== undefined) {
+    const email = sanitizeInput(String(req.body.email));
+    const emailError = validateEmail(email);
+
+    if (emailError) {
+      return res.status(400).json({ message: emailError });
+    }
+
+    fields.push('email = ?');
+    values.push(email);
+  }
+
+  if (fields.length === 0) {
+    return res.status(400).json({ message: 'Send full_name or email to update' });
+  }
+
+  try {
+    values.push(req.user.id);
+
+    await pool.query('UPDATE users SET ' + fields.join(', ') + ' WHERE id = ?', values);
+
+    const user = await findPublicUser(req.user.id);
+
+    return res.status(200).json({ message: 'Profile updated', user });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Email already exists' });
+    }
+
+    console.error(error.message);
+    return res.status(500).json({ message: 'Database error' });
+  }
+};
+
 const retrieveAllUsers = async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT ' + PUBLIC_FIELDS + ' FROM users ORDER BY id');
+    const [rows] = await pool.query(
+      'SELECT ' + PUBLIC_FIELDS + ' FROM users ORDER BY id'
+    );
+
     return res.status(200).json(rows);
   } catch (error) {
     console.error(error.message);
@@ -29,65 +101,14 @@ const retrieveUserById = async (req, res) => {
   }
 
   try {
-    const [rows] = await pool.query('SELECT ' + PUBLIC_FIELDS + ' FROM users WHERE id = ?', [id]);
+    const user = await findPublicUser(id);
 
-    if (rows.length === 0) {
+    if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    return res.status(200).json(rows[0]);
+    return res.status(200).json(user);
   } catch (error) {
-    console.error(error.message);
-    return res.status(500).json({ message: 'Database error' });
-  }
-};
-
-const createUser = async (req, res) => {
-  const fullName = sanitizeInput(req.body.full_name || '');
-  const email = sanitizeInput(req.body.email || '');
-  const password = req.body.password || '';
-  const role = String(req.body.role || 'ATTENDEE').toUpperCase();
-
-  const requiredError = validateRequired(
-    { full_name: fullName, email, password },
-    ['full_name', 'email', 'password']
-  );
-
-  if (requiredError) {
-    return res.status(400).json({ message: requiredError });
-  }
-
-  const emailError = validateEmail(email);
-  if (emailError) {
-    return res.status(400).json({ message: emailError });
-  }
-
-  const passwordError = validatePassword(password);
-  if (passwordError) {
-    return res.status(400).json({ message: passwordError });
-  }
-
-  if (!ROLES.includes(role)) {
-    return res.status(400).json({ message: 'Role must be ADMIN or ATTENDEE' });
-  }
-
-  try {
-    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
-
-    const [result] = await pool.query(
-      'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
-      [fullName, email, passwordHash, role]
-    );
-
-    return res.status(201).json({
-      message: 'User created',
-      user: { id: result.insertId, full_name: fullName, email, role }
-    });
-  } catch (error) {
-    if (error.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ message: 'Email already exists' });
-    }
-
     console.error(error.message);
     return res.status(500).json({ message: 'Database error' });
   }
@@ -105,9 +126,11 @@ const updateUserById = async (req, res) => {
 
   if (req.body.full_name !== undefined) {
     const fullName = sanitizeInput(String(req.body.full_name));
+
     if (!fullName) {
       return res.status(400).json({ message: 'full_name cannot be empty' });
     }
+
     fields.push('full_name = ?');
     values.push(fullName);
   }
@@ -115,30 +138,28 @@ const updateUserById = async (req, res) => {
   if (req.body.email !== undefined) {
     const email = sanitizeInput(String(req.body.email));
     const emailError = validateEmail(email);
+
     if (emailError) {
       return res.status(400).json({ message: emailError });
     }
+
     fields.push('email = ?');
     values.push(email);
   }
 
   if (req.body.role !== undefined) {
     const role = String(req.body.role).toUpperCase();
+
     if (!ROLES.includes(role)) {
       return res.status(400).json({ message: 'Role must be ADMIN or ATTENDEE' });
     }
+
+    if (id === req.user.id && role !== 'ADMIN') {
+      return res.status(400).json({ message: 'You cannot change your own role' });
+    }
+
     fields.push('role = ?');
     values.push(role);
-  }
-
-  if (req.body.password !== undefined) {
-    const password = String(req.body.password);
-    const passwordError = validatePassword(password);
-    if (passwordError) {
-      return res.status(400).json({ message: passwordError });
-    }
-    fields.push('password_hash = ?');
-    values.push(await bcrypt.hash(password, SALT_ROUNDS));
   }
 
   if (fields.length === 0) {
@@ -157,7 +178,9 @@ const updateUserById = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    return res.status(200).json({ message: 'User updated' });
+    const user = await findPublicUser(id);
+
+    return res.status(200).json({ message: 'User updated', user });
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({ message: 'Email already exists' });
@@ -188,7 +211,7 @@ const deleteUserById = async (req, res) => {
 
     return res.status(200).json({ message: 'User deleted' });
   } catch (error) {
-    if (error.code === 'ER_ROW_IS_REFERENCED_2') {
+    if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.code === 'ER_ROW_IS_REFERENCED') {
       return res.status(409).json({ message: 'This user has bookings and cannot be deleted' });
     }
 
@@ -198,8 +221,9 @@ const deleteUserById = async (req, res) => {
 };
 
 module.exports = {
+  getMe,
+  updateMe,
   retrieveAllUsers,
-  createUser,
   retrieveUserById,
   updateUserById,
   deleteUserById

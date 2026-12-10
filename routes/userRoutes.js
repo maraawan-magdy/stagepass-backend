@@ -1,7 +1,8 @@
 const express = require('express');
 const {
+  getMe,
+  updateMe,
   retrieveAllUsers,
-  createUser,
   retrieveUserById,
   updateUserById,
   deleteUserById
@@ -11,9 +12,11 @@ const { verifyToken, verifyAdmin } = require('../middlewares/authMiddlewares');
 
 const userRouter = express.Router();
 
+userRouter.get('/me', verifyToken, getMe);
+userRouter.put('/me', verifyToken, updateMe);
+
 userRouter.use(verifyToken, verifyAdmin);
 
-userRouter.post('/', createUser);
 userRouter.get('/', retrieveAllUsers);
 userRouter.get('/:id', retrieveUserById);
 userRouter.put('/:id', updateUserById);
