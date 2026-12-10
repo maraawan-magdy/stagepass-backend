@@ -325,9 +325,56 @@ const cancelBooking = async (req, res) => {
   }
 };
 
+const confirmAttendance = async (req, res) => {
+  try {
+    const bookingId = Number(req.params.bookingId);
+
+    if (!Number.isInteger(bookingId) || bookingId <= 0) {
+      throw new HttpError(400, 'Invalid booking id');
+    }
+
+    const status = String(req.body.attendance_status || '').toUpperCase();
+
+    if (status !== 'CONFIRMED' && status !== 'ABSENT') {
+      throw new HttpError(400, 'attendance_status must be CONFIRMED or ABSENT');
+    }
+
+    const result = await withTransaction(async (connection) => {
+      const [bookings] = await connection.query(
+        'SELECT id, booking_status FROM bookings WHERE id = ? FOR UPDATE',
+        [bookingId]
+      );
+
+      if (bookings.length === 0) {
+        throw new HttpError(404, 'Booking not found');
+      }
+
+      if (bookings[0].booking_status !== 'CONFIRMED') {
+        throw new HttpError(409, 'This booking is cancelled');
+      }
+
+      await connection.query(
+        'UPDATE bookings SET attendance_status = ? WHERE id = ?',
+        [status, bookingId]
+      );
+
+      return { booking_id: bookingId, attendance_status: status };
+    });
+
+    return res.status(200).json({
+      message: 'Attendance updated',
+      booking_id: result.booking_id,
+      attendance_status: result.attendance_status
+    });
+  } catch (error) {
+    return handleError(res, error);
+  }
+};
+
 module.exports = {
   holdSeats,
   confirmBooking,
   getMyBookings,
-  cancelBooking
+  cancelBooking,
+  confirmAttendance
 };
