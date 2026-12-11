@@ -250,8 +250,10 @@ const deleteUserById = async (req, res) => {
       await connection.query('DELETE FROM reviews WHERE user_id = ?', [id]);
 
       await connection.query(
-        'UPDATE event_seat_inventory SET held_by = NULL WHERE held_by = ?',
-        [id]
+        'UPDATE event_seat_inventory ' +
+          'SET status = ?, held_by = NULL, held_until = NULL ' +
+          'WHERE held_by = ?',
+        ['AVAILABLE', id]
       );
 
       if (bookingIds.length > 0) {

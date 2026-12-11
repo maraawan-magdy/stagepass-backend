@@ -94,6 +94,10 @@ const createReview = async (req, res) => {
       throw httpError(403, 'You can only review an event you attended');
     }
 
+    if (booking.event_status === 'CANCELLED') {
+      throw httpError(403, 'This event was cancelled, so it cannot be reviewed');
+    }
+
     if (booking.event_status !== 'COMPLETED' && !eventPast) {
       throw httpError(403, 'You can only review an event that has already happened');
     }

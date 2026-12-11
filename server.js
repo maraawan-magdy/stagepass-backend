@@ -21,6 +21,14 @@ function checkConfig() {
   if (!Number.isInteger(expires) || expires < 60 || expires > 86400) {
     throw new Error('JWT_EXPIRES_IN must be whole seconds between 60 and 86400');
   }
+
+  const required = ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SEED_USER_EMAIL', 'SEED_USER_PASSWORD'];
+
+  for (const name of required) {
+    if (!process.env[name]) {
+      throw new Error(name + ' is missing from .env');
+    }
+  }
 }
 
 async function insertTestRecords() {
@@ -36,12 +44,12 @@ async function insertTestRecords() {
   await withTransaction(async (conn) => {
     await conn.query(
       'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
-      ['StagePass Admin', process.env.ADMIN_EMAIL, adminHash, 'ADMIN']
+      ['StagePass Admin', process.env.ADMIN_EMAIL.toLowerCase(), adminHash, 'ADMIN']
     );
 
     const [attendeeResult] = await conn.query(
       'INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)',
-      ['Demo Attendee', process.env.SEED_USER_EMAIL, attendeeHash, 'ATTENDEE']
+      ['Demo Attendee', process.env.SEED_USER_EMAIL.toLowerCase(), attendeeHash, 'ATTENDEE']
     );
 
     const { venueId } = await createVenueWithLayout(conn, {
