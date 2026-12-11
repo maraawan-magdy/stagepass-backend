@@ -34,6 +34,10 @@ const parseSeatIds = (value) => {
     throw httpError(400, 'You can select at most ' + MAX_SEATS_PER_BOOKING + ' seats');
   }
 
+  // Sort ascending so two requests lock the same seats in the same order.
+  // This replaces the ORDER BY that the lab rules do not allow.
+  ids.sort((a, b) => a - b);
+
   return ids;
 };
 
@@ -50,6 +54,10 @@ const seatPrice = (row) => Math.round(Number(row.base_price) * Number(row.price_
 const handleError = (res, error) => {
   if (error.status) {
     return res.status(error.status).json({ message: error.message });
+  }
+
+  if (error.code === 'ER_LOCK_DEADLOCK') {
+    return res.status(409).json({ message: 'Another booking was processed at the same time. Please try again.' });
   }
 
   return res.status(500).json({ message: 'Database error' });
@@ -100,6 +108,28 @@ const holdSeats = async (req, res) => {
         if (!isAvailable && !isMine && !isExpiredHold) {
           throw httpError(409, 'One of your seats was just taken. Please choose again.');
         }
+      }
+
+      // One user must not be able to hold the whole show with several requests.
+      // The counting is done here in JavaScript, not in the SQL.
+      const [otherHolds] = await connection.query(
+        'SELECT seat_id, held_until FROM event_seat_inventory ' +
+          'WHERE event_id = ? AND held_by = ? AND status = ?',
+        [eventId, userId, 'HELD']
+      );
+
+      let heldElsewhere = 0;
+
+      for (const row of otherHolds) {
+        const isOneOfThese = seatIds.includes(row.seat_id);
+
+        if (!isOneOfThese && !isHoldExpired(row, now)) {
+          heldElsewhere += 1;
+        }
+      }
+
+      if (heldElsewhere + seatIds.length > MAX_SEATS_PER_BOOKING) {
+        throw httpError(409, 'You already hold other seats for this event');
       }
 
       const heldUntil = new Date(Date.now() + HOLD_MINUTES * 60 * 1000);
@@ -300,6 +330,7 @@ const getMyBookings = async (req, res) => {
     const [rows] = await pool.query(
       'SELECT b.id AS booking_id, b.total_amount, b.booking_status, b.attendance_status, ' +
         'b.created_at, e.id AS event_id, e.title AS event_title, e.event_date, ' +
+        'e.status AS event_status, ' +
         'v.name AS venue_name ' +
         'FROM bookings b ' +
         'JOIN events e ON e.id = b.event_id ' +
@@ -364,7 +395,8 @@ const getMyBookings = async (req, res) => {
         can_review:
           row.booking_status === 'CONFIRMED' &&
           row.attendance_status === 'CONFIRMED' &&
-          eventPast &&
+          row.event_status !== 'CANCELLED' &&
+          (row.event_status === 'COMPLETED' || eventPast) &&
           reviewId === null
       };
     });

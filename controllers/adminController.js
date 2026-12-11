@@ -22,6 +22,10 @@ const handleError = (res, error) => {
     return res.status(409).json({ message: 'This record is still used by other data' });
   }
 
+  if (error.code === 'ER_LOCK_DEADLOCK') {
+    return res.status(409).json({ message: 'Another request was processed at the same time. Please try again.' });
+  }
+
   return res.status(500).json({ message: 'Database error' });
 };
 
