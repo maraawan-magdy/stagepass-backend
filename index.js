@@ -9,6 +9,7 @@ const eventRouter = require('./routes/eventRoutes');
 const bookingRouter = require('./routes/bookingRoutes');
 const reviewRouter = require('./routes/reviewRoutes');
 const adminRouter = require('./routes/adminRoutes');
+const countdownRouter = require('./routes/countdownRoutes');
 
 const app = express();
 
@@ -38,6 +39,7 @@ app.use('/api/events', eventRouter);
 app.use('/api/bookings', bookingRouter);
 app.use('/api/reviews', reviewRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/countdown', countdownRouter);
 
 app.use((req, res) => {
   res.status(404).json({ message: 'Route not found' });
